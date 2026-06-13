@@ -1,0 +1,118 @@
+# Clinical Guidelines for the Management of Hypertension
+
+## 1. Definition and Classification
+
+Hypertension is defined as a persistent elevation of systolic blood pressure (SBP) ≥130 mmHg or diastolic blood pressure (DBP) ≥80 mmHg, based on the 2017 American College of Cardiology/American Heart Association (ACC/AHA) guidelines.
+
+Classification:
+- Normal: SBP < 120 mmHg AND DBP < 80 mmHg
+- Elevated: SBP 120–129 mmHg AND DBP < 80 mmHg
+- Stage 1 Hypertension: SBP 130–139 mmHg OR DBP 80–89 mmHg
+- Stage 2 Hypertension: SBP ≥140 mmHg OR DBP ≥90 mmHg
+
+## 2. Diagnostic Evaluation
+
+Blood pressure should be measured on at least two separate occasions to confirm the diagnosis. Each measurement should be taken after the patient has been seated quietly for at least 5 minutes with their back supported, feet flat on the floor, and arm at heart level.
+
+Ambulatory blood pressure monitoring (ABPM) is recommended to confirm hypertension, detect white-coat hypertension, and assess circadian patterns. A mean daytime ABPM value of ≥130/80 mmHg is considered hypertensive.
+
+Initial workup should include:
+1. Fasting blood glucose and lipid panel
+2. Complete blood count (CBC)
+3. Serum electrolytes (sodium, potassium, creatinine, eGFR)
+4. Urinalysis with urine albumin-to-creatinine ratio
+5. 12-lead electrocardiogram (ECG)
+6. Thyroid-stimulating hormone (TSH) if clinically indicated
+
+## 3. Non-Pharmacological Management
+
+Lifestyle modifications are the cornerstone of hypertension management and should be initiated in all patients regardless of pharmacological therapy:
+
+**Dietary Approaches:**
+The DASH (Dietary Approaches to Stop Hypertension) diet is strongly recommended. It emphasizes fruits, vegetables, whole grains, and low-fat dairy products while reducing saturated and total fat intake. Sodium restriction to less than 2.3 grams per day (ideally <1.5 g/day) can reduce SBP by 5–6 mmHg.
+
+**Physical Activity:**
+Aerobic physical activity of moderate intensity (e.g., brisk walking, cycling, swimming) for at least 150 minutes per week is recommended. Dynamic resistance training (weight lifting) 2–3 days per week provides additional cardiovascular benefit. Physical activity reduces SBP by an average of 4–5 mmHg.
+
+**Weight Management:**
+A reduction of 1 mmHg in SBP can be achieved for every 1 kg of body weight lost in overweight or obese patients. A target BMI of 18.5–24.9 kg/m² is recommended. Even modest weight loss of 5–10% of body weight significantly reduces cardiovascular risk.
+
+**Alcohol Reduction:**
+Alcohol consumption should be limited to no more than 1 standard drink per day for women and 2 for men. Excessive alcohol intake is associated with resistant hypertension and poor medication adherence.
+
+## 4. Pharmacological Treatment
+
+### 4.1 First-Line Agents
+
+The following drug classes are recommended as first-line treatment:
+
+**Thiazide or Thiazide-like Diuretics:**
+Chlorthalidone 12.5–25 mg/day is preferred over hydrochlorothiazide due to its longer half-life and superior cardiovascular outcomes data. Indapamide 1.25–2.5 mg/day is an alternative with fewer metabolic side effects.
+
+**ACE Inhibitors (ACEi):**
+Examples: Lisinopril 5–40 mg/day, Ramipril 2.5–10 mg/day, Enalapril 5–40 mg/day. ACEi are preferred in patients with diabetes mellitus, heart failure with reduced ejection fraction (HFrEF), or chronic kidney disease (CKD) with proteinuria. Avoid in pregnancy (Category D/X) and bilateral renal artery stenosis.
+
+**Angiotensin Receptor Blockers (ARBs):**
+Examples: Losartan 25–100 mg/day, Valsartan 80–320 mg/day, Olmesartan 20–40 mg/day. ARBs are indicated when ACEi are not tolerated (primarily due to ACEi-induced cough). They have equivalent efficacy to ACEi in reducing cardiovascular events.
+
+**Calcium Channel Blockers (CCBs):**
+Dihydropyridine CCBs (amlodipine 2.5–10 mg/day, nifedipine XL 30–90 mg/day) are preferred for most patients. Non-dihydropyridine CCBs (diltiazem, verapamil) should be avoided in heart failure with reduced ejection fraction.
+
+### 4.2 Combination Therapy
+
+Most patients with Stage 2 hypertension or those with a blood pressure >20/10 mmHg above goal will require two or more medications. Preferred combinations include:
+
+- ACEi or ARB + thiazide diuretic
+- ACEi or ARB + CCB
+- CCB + thiazide diuretic
+
+The combination of ACEi + ARB is NOT recommended due to increased risk of hypotension, hyperkalemia, and acute kidney injury without additional cardiovascular benefit.
+
+## 5. Special Populations
+
+### 5.1 Hypertension in Diabetes
+
+Target blood pressure in patients with diabetes mellitus is <130/80 mmHg. First-line agents with proven renal protection include ACEi or ARBs, particularly in the presence of albuminuria (urine albumin-to-creatinine ratio >30 mg/g).
+
+### 5.2 Hypertension in Chronic Kidney Disease
+
+Target SBP <130 mmHg. ACEi or ARBs are preferred in CKD with proteinuria (>300 mg/day). Monitor serum potassium and creatinine within 2–4 weeks of initiating or dose-escalating therapy. An increase in serum creatinine of up to 30% is acceptable and does not necessarily require dose reduction.
+
+### 5.3 Hypertension in Pregnancy
+
+Chronic hypertension in pregnancy should be treated when BP is consistently ≥140/90 mmHg. Safe antihypertensives in pregnancy include:
+- Methyldopa 250–500 mg TID/QID (first choice)
+- Labetalol 100–400 mg BID/TID
+- Nifedipine XL 30–90 mg/day
+
+ACEi, ARBs, and direct renin inhibitors are CONTRAINDICATED in pregnancy due to fetal toxicity.
+
+### 5.4 Resistant Hypertension
+
+Defined as blood pressure that remains above goal despite concurrent use of three antihypertensive agents of different classes (including a diuretic) at maximum or maximally tolerated doses.
+
+Management steps:
+1. Confirm true resistance (rule out pseudoresistance — medication non-adherence, white-coat effect, incorrect measurement technique)
+2. Optimise diuretic therapy — switch to chlorthalidone or add spironolactone 25–50 mg/day
+3. Consider adding a fourth agent: spironolactone, eplerenone, bisoprolol, doxazosin, or clonidine
+4. Refer to hypertension specialist or nephrology for further workup
+5. Screen for secondary causes: primary aldosteronism, renal artery stenosis, obstructive sleep apnoea, phaeochromocytoma
+
+## 6. Monitoring and Follow-Up
+
+After initiating or changing therapy:
+- Recheck blood pressure in 2–4 weeks
+- Assess laboratory values (electrolytes, creatinine) 2–4 weeks after starting ACEi/ARB or diuretic
+- Once blood pressure is at goal, follow-up every 3–6 months
+
+Ambulatory blood pressure monitoring or home blood pressure monitoring (HBPM) is preferred over office measurements for ongoing monitoring. Instruct patients to measure blood pressure at the same time each morning and evening for 7 consecutive days before each clinic visit.
+
+## 7. Patient Education Key Points
+
+Every patient with hypertension should be educated on:
+- The "silent killer" nature of hypertension — most patients have no symptoms
+- Importance of medication adherence — missing doses is a common cause of poor control
+- Self-monitoring technique (correct cuff size, arm position, 5-minute rest before measurement)
+- Lifestyle modifications are additive to medication effects
+- The lifelong nature of hypertension management in most patients
+- Warning symptoms requiring emergency care: severe headache, chest pain, visual changes, sudden neurological symptoms (possible hypertensive emergency)
