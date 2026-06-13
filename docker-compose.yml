@@ -1,0 +1,48 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Medical RAG Platform — Local Development Docker Compose
+# Boots: PostgreSQL 16 (with pgvector), Redis 7
+# FastAPI and Next.js apps run directly on host for hot-reload during dev.
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+  # ── PostgreSQL 16 + pgvector ──────────────────────────────────────────────
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: medical_rag_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: medical_rag
+      POSTGRES_USER: medical_rag_user
+      POSTGRES_PASSWORD: dev_password_change_in_prod
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/db/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U medical_rag_user -d medical_rag"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Redis 7 ───────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: medical_rag_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local

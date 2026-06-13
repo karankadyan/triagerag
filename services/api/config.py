@@ -1,0 +1,82 @@
+"""
+Medical RAG Platform — Configuration
+Reads all settings from environment variables via pydantic-settings.
+Supports local Ollama development and production OpenAI/Gemini via env swap.
+"""
+from functools import lru_cache
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # ── App ───────────────────────────────────────────────────────────────────
+    app_name: str = "Medical RAG Platform"
+    debug: bool = True
+    api_version: str = "v1"
+
+    # ── Database ──────────────────────────────────────────────────────────────
+    postgres_host: str = "localhost"
+    postgres_port: int = 5432
+    postgres_db: str = "medical_rag"
+    postgres_user: str = "medical_rag_user"
+    postgres_password: str = "dev_password_change_in_prod"
+
+    @property
+    def database_url(self) -> str:
+        return (
+            f"postgresql+asyncpg://{self.postgres_user}:{self.postgres_password}"
+            f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
+        )
+
+    # ── Redis ─────────────────────────────────────────────────────────────────
+    redis_url: str = "redis://localhost:6379/0"
+    celery_broker_url: str = "redis://localhost:6379/1"
+    celery_result_backend: str = "redis://localhost:6379/2"
+
+    # ── LLM Provider ─────────────────────────────────────────────────────────
+    # Switch between local Ollama (dev) and cloud APIs (prod) via env var.
+    # local | openai | gemini
+    llm_provider: str = "local"
+
+    # ── Local Ollama Config (used when llm_provider=local) ───────────────────
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_chat_model: str = "llama3.2:3b"
+    ollama_embed_model: str = "nomic-embed-text"
+    ollama_embed_dimension: int = 768  # nomic-embed-text produces 768-dim vectors
+
+    # ── OpenAI Config (used when llm_provider=openai) ────────────────────────
+    openai_api_key: str = ""
+    openai_chat_model: str = "gpt-4o"
+    openai_embed_model: str = "text-embedding-3-small"
+    openai_embed_dimension: int = 1536
+
+    # ── Gemini Config (used when llm_provider=gemini) ────────────────────────
+    gemini_api_key: str = ""
+    gemini_chat_model: str = "gemini-1.5-pro"
+
+    # ── Storage ───────────────────────────────────────────────────────────────
+    storage_backend: str = "local"  # local | s3
+    local_storage_path: str = "./storage/documents"
+
+    # ── Anonymous Session ─────────────────────────────────────────────────────
+    anon_message_limit: int = 3
+    anon_session_ttl_seconds: int = 86400  # 24 hours
+
+    # ── Rate Limiting ─────────────────────────────────────────────────────────
+    rate_limit_per_minute: int = 20
+    token_budget_max: int = 8000
+
+    # ── CORS ──────────────────────────────────────────────────────────────────
+    cors_origins: list[str] = ["http://localhost:3001", "http://localhost:3002"]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Returns a cached Settings singleton. Import and call this everywhere."""
+    return Settings()

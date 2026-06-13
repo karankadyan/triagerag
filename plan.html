@@ -1,0 +1,119 @@
+
+<h2 class="sr-only">18-week implementation roadmap for a multi-doctor medical RAG application with 10 phases and 8 milestones</h2>
+<style>*{box-sizing:border-box}</style>
+<div style="padding:1rem 0 2rem">
+  <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:1.5rem">
+    <div style="background:var(--color-background-secondary);border-radius:var(--border-radius-md);padding:12px;text-align:center"><div style="font-size:12px;color:var(--color-text-secondary);margin-bottom:4px">Duration</div><div style="font-size:22px;font-weight:500">18 wks</div></div>
+    <div style="background:var(--color-background-secondary);border-radius:var(--border-radius-md);padding:12px;text-align:center"><div style="font-size:12px;color:var(--color-text-secondary);margin-bottom:4px">Phases</div><div style="font-size:22px;font-weight:500">10</div></div>
+    <div style="background:var(--color-background-secondary);border-radius:var(--border-radius-md);padding:12px;text-align:center"><div style="font-size:12px;color:var(--color-text-secondary);margin-bottom:4px">Milestones</div><div style="font-size:22px;font-weight:500">8</div></div>
+    <div style="background:var(--color-background-secondary);border-radius:var(--border-radius-md);padding:12px;text-align:center"><div style="font-size:12px;color:var(--color-text-secondary);margin-bottom:4px">Portals</div><div style="font-size:22px;font-weight:500">2</div></div>
+  </div>
+  <div style="font-size:13px;font-weight:500;color:var(--color-text-secondary);margin-bottom:10px">Timeline</div>
+  <div id="gantt" style="margin-bottom:2rem"></div>
+  <div style="font-size:13px;font-weight:500;color:var(--color-text-secondary);margin-bottom:10px">Phase breakdown</div>
+  <div id="cards" style="display:grid;grid-template-columns:1fr 1fr;gap:12px"></div>
+  <div id="team" style="margin-top:1.5rem"></div>
+</div>
+<script>
+(function(){
+const LW=152,W=488,N=18,ww=W/N;
+const PH=[
+  {id:0,ab:"Foundation",nm:"Foundation",wk:"1–2",s:1,e:2,c:"#888780",tg:"Infrastructure",
+   ts:["Monorepo + Docker Compose local setup","Multi-tenant PostgreSQL schema design","JWT auth architecture + role model","CI/CD pipeline skeleton"],
+   dl:"Dev environment running; all services up locally"},
+  {id:1,ab:"Core RAG",nm:"Core RAG Pipeline",wk:"3–5",s:3,e:5,c:"#7F77DD",tg:"ML / Backend",
+   ts:["PDF & DOCX document loaders","Semantic chunker + recursive fallback","LLM context tagger per chunk","Embedder + PGVector write pipeline","Basic vector search + Q&A endpoint"],
+   dl:"First document ingested; first question answered via API"},
+  {id:2,ab:"Agentic RAG",nm:"Agentic RAG Brain",wk:"6–8",s:6,e:8,c:"#1D9E75",tg:"ML / Backend",
+   ts:["BM25 + Vector + RRF hybrid search","LangGraph state machine","Relevance grader + query rewriter","Self-correcting loop (max 3 retries)","Review queue fallback routing"],
+   dl:"Agent self-corrects on bad retrieval; uncertain queries flagged to doctor"},
+  {id:3,ab:"Safety Layer",nm:"Medical Safety Layer",wk:"7–9",s:7,e:9,c:"#D85A30",tg:"Safety — Critical",
+   ts:["Emergency classifier (pre-RAG, top priority)","PII detector + masker","Prompt injection guard","Medical disclaimer appender","Output validator + confidence scorer"],
+   dl:"No unsafe query reaches LLM; emergencies redirected instantly"},
+  {id:4,ab:"Admin Portal",nm:"Doctor Admin Portal",wk:"9–11",s:9,e:11,c:"#378ADD",tg:"Frontend",
+   ts:["Doctor auth + multi-tenant routing","KB management (upload, list, delete, status)","Document processing status tracker","Review queue UI + curated answer editor","Audit log viewer","Settings (disclaimer, threshold, model)"],
+   dl:"Doctor can fully manage their knowledge base from the portal"},
+  {id:5,ab:"Patient Portal",nm:"Patient Portal + Auth",wk:"11–13",s:11,e:13,c:"#BA7517",tg:"Frontend",
+   ts:["Anonymous session + 3-message Redis counter","Login wall trigger + redirect flow","Patient auth (magic link or email)","Chat UI with source citation cards","Emergency banner component","Embeddable web component widget build"],
+   dl:"Chat live; 3-message free limit enforced; widget embeddable on any site"},
+  {id:6,ab:"Multi-Tenancy",nm:"Multi-Tenancy Hardening",wk:"13–14",s:13,e:14,c:"#639922",tg:"Security",
+   ts:["Vector DB tenant namespace isolation (doctor_id)","Cross-tenant penetration tests","Super-admin panel for managing doctors","Per-doctor feature flags (widget vs standalone)"],
+   dl:"Zero cross-tenant data leakage verified under adversarial tests"},
+  {id:7,ab:"Perf & Obs",nm:"Performance & Observability",wk:"14–15",s:14,e:15,c:"#534AB7",tg:"Infrastructure",
+   ts:["Redis semantic response cache (30–60% cost cut)","LangSmith trace integration for all agent nodes","Structured JSON logging (Datadog-ready)","HNSW tuning (m=16, ef_search=100)","Load testing + bottleneck resolution"],
+   dl:"Cost reduced 30–60%; all agent traces visible in LangSmith"},
+  {id:8,ab:"On-Premise",nm:"On-Premise Packaging",wk:"16–17",s:16,e:17,c:"#5F5E5A",tg:"Deployment",
+   ts:["Production Docker Compose (all services)","Nginx reverse proxy + SSL/TLS","Backup and restore scripts","Health check endpoints","Doctor self-install documentation"],
+   dl:"Any doctor can self-host with a single docker-compose up"},
+  {id:9,ab:"Cloud Path",nm:"Cloud Migration Path",wk:"Week 18",s:18,e:18,c:"#185FA5",tg:"Deployment",
+   ts:["HIPAA-compliant cloud architecture (AWS/Azure)","Terraform IaC scripts for full stack","Data migration tools (on-prem → cloud)","HIPAA compliance checklist","Horizontal scaling runbook"],
+   dl:"Documented migration path from on-prem to HIPAA-compliant cloud"},
+];
+const MS=[
+  {w:2,lb:"Env ready",r:0},{w:5,lb:"RAG live",r:1},
+  {w:9,lb:"Agent",r:0},{w:11,lb:"Admin",r:1},
+  {w:13,lb:"Patient",r:0},{w:15,lb:"Prod",r:1},
+  {w:17,lb:"On-prem",r:0},{w:18,lb:"Cloud",r:1},
+];
+
+let g='';
+g+=`<div style="display:flex;margin-left:${LW}px;margin-bottom:4px">`;
+for(let i=1;i<=N;i++) g+=`<div style="width:${ww}px;flex-shrink:0;font-size:11px;color:var(--color-text-tertiary);text-align:center">${i}</div>`;
+g+='</div>';
+
+PH.forEach(p=>{
+  const lf=((p.s-1)*ww).toFixed(1);
+  const wd=((p.e-p.s+1)*ww).toFixed(1);
+  g+=`<div style="display:flex;align-items:center;height:27px">`;
+  g+=`<div style="width:${LW}px;flex-shrink:0;font-size:11px;color:var(--color-text-secondary);text-align:right;padding-right:8px;white-space:nowrap">P${p.id} ${p.ab}</div>`;
+  g+=`<div style="position:relative;width:${W}px;height:27px;flex-shrink:0">`;
+  g+=`<div style="position:absolute;left:${lf}px;width:${wd}px;height:18px;top:4px;border-radius:4px;background:${p.c};display:flex;align-items:center;padding:0 5px;font-size:11px;font-weight:500;color:#fff;white-space:nowrap;overflow:hidden">${p.ab}</div>`;
+  g+='</div></div>';
+});
+
+g+=`<div style="margin-left:${LW}px;font-size:11px;color:var(--color-text-tertiary);margin-top:3px">P2 &amp; P3 overlap weeks 7–8 — run in parallel, separate engineers</div>`;
+
+g+=`<div style="position:relative;margin-left:${LW}px;width:${W}px;height:46px;border-top:0.5px solid var(--color-border-tertiary);margin-top:6px;overflow:visible">`;
+MS.forEach((m,i)=>{
+  const x=(m.w*ww).toFixed(1);
+  const tp=m.r===0?10:23;
+  const tr=(i===MS.length-1)?'translateX(-95%)':'translateX(-50%)';
+  g+=`<div style="position:absolute;left:${x}px;top:0;width:0.5px;height:8px;background:var(--color-border-secondary)"></div>`;
+  g+=`<div style="position:absolute;left:${x}px;top:${tp}px;transform:${tr};font-size:11px;color:var(--color-text-tertiary);white-space:nowrap">${m.lb}</div>`;
+});
+g+='</div>';
+document.getElementById('gantt').innerHTML=g;
+
+let c='';
+PH.forEach(p=>{
+  c+=`<div style="background:var(--color-background-primary);border:0.5px solid var(--color-border-tertiary);border-radius:var(--border-radius-lg);padding:1rem 1.25rem;display:flex;flex-direction:column">`;
+  c+=`<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px"><div style="width:8px;height:8px;border-radius:50%;background:${p.c};flex-shrink:0"></div><div style="font-size:14px;font-weight:500">${p.nm}</div></div>`;
+  c+=`<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><span style="font-size:11px;color:var(--color-text-secondary)">Weeks ${p.wk}</span><span style="font-size:11px;padding:1px 7px;border-radius:var(--border-radius-md);border:0.5px solid ${p.c};color:${p.c};font-weight:500">${p.tg}</span></div>`;
+  c+=`<ul style="list-style:none;padding:0;margin:0 0 10px;flex:1">`;
+  p.ts.forEach(t=>{c+=`<li style="font-size:12px;color:var(--color-text-secondary);padding:2px 0;display:flex;gap:5px"><span style="opacity:.3;flex-shrink:0">—</span>${t}</li>`;});
+  c+='</ul>';
+  c+=`<div style="background:var(--color-background-secondary);border-left:2px solid ${p.c};padding:8px 10px"><div style="font-size:11px;color:var(--color-text-secondary);margin-bottom:2px">Deliverable</div><div style="font-size:12px;font-weight:500">${p.dl}</div></div>`;
+  c+='</div>';
+});
+document.getElementById('cards').innerHTML=c;
+
+const TM=[
+  {role:"ML / AI engineer",phases:"P1, P2, P3, P7",desc:"RAG pipeline, agentic system, safety layer, observability"},
+  {role:"Backend engineer",phases:"P0, P2, P6, P7",desc:"API layer, auth, multi-tenancy, Redis, load testing"},
+  {role:"Frontend engineer",phases:"P4, P5",desc:"Admin portal, patient chat UI, embeddable widget"},
+  {role:"DevOps engineer",phases:"P0, P8, P9",desc:"Docker, Nginx, backups, Terraform, HIPAA cloud"},
+];
+let tm=`<div style="background:var(--color-background-secondary);border-radius:var(--border-radius-lg);padding:1rem 1.25rem">`;
+tm+=`<div style="font-size:13px;font-weight:500;margin-bottom:10px">Recommended team (4 engineers)</div>`;
+tm+=`<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">`;
+TM.forEach(t=>{
+  tm+=`<div style="background:var(--color-background-primary);border:0.5px solid var(--color-border-tertiary);border-radius:var(--border-radius-md);padding:10px 12px">`;
+  tm+=`<div style="font-size:13px;font-weight:500;margin-bottom:2px">${t.role}</div>`;
+  tm+=`<div style="font-size:11px;color:var(--color-text-secondary);margin-bottom:4px">${t.phases}</div>`;
+  tm+=`<div style="font-size:12px;color:var(--color-text-secondary)">${t.desc}</div>`;
+  tm+='</div>';
+});
+tm+='</div></div>';
+document.getElementById('team').innerHTML=tm;
+})();
+</script>

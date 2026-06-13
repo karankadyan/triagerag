@@ -1,0 +1,3 @@
+# This file keeps the storage/documents directory tracked by git.
+# Actual document files are excluded via .gitignore.
+# Medical documents uploaded by doctors are stored here in local dev.

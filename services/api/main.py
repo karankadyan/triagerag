@@ -1,0 +1,160 @@
+"""
+Medical RAG Platform — FastAPI Application Entry Point
+
+Week 1: health check + CORS + basic app structure
+Week 2: tenant middleware + /api/v1/debug/tenant route + ORM model loading
+"""
+import time
+import uuid
+from contextlib import asynccontextmanager
+from typing import Optional
+
+import structlog
+from fastapi import Depends, FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+
+from config import get_settings
+from database import engine
+from middleware.tenant_guard import TenantMiddleware, get_doctor_id, require_doctor
+
+settings = get_settings()
+logger = structlog.get_logger()
+
+
+# ── Lifespan ─────────────────────────────────────────────────────────────────
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Startup and shutdown events."""
+    # Import all models here so SQLAlchemy registers them against Base.metadata
+    # This is required for Alembic autogenerate to detect all tables.
+    import models  # noqa: F401
+
+    logger.info(
+        "startup",
+        app=settings.app_name,
+        llm_provider=settings.llm_provider,
+        ollama_model=settings.ollama_chat_model,
+        embed_model=settings.ollama_embed_model,
+    )
+    yield
+    await engine.dispose()
+    logger.info("shutdown", app=settings.app_name)
+
+
+# ── App ───────────────────────────────────────────────────────────────────────
+app = FastAPI(
+    title=settings.app_name,
+    version=settings.api_version,
+    description="Multi-tenant Medical RAG Platform API — Local Dev Edition",
+    docs_url="/docs",
+    redoc_url="/redoc",
+    lifespan=lifespan,
+)
+
+# ── Middleware ────────────────────────────────────────────────────────────────
+# Order matters: TenantMiddleware runs first, then CORS
+app.add_middleware(TenantMiddleware)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ── Health Checks ─────────────────────────────────────────────────────────────
+@app.get("/health", tags=["System"])
+async def health_check():
+    """Basic liveness check."""
+    return {
+        "status": "healthy",
+        "app": settings.app_name,
+        "api_version": settings.api_version,
+        "llm_provider": settings.llm_provider,
+        "ollama_model": settings.ollama_chat_model,
+        "embed_model": settings.ollama_embed_model,
+        "storage_backend": settings.storage_backend,
+    }
+
+
+@app.get("/health/db", tags=["System"])
+async def health_db():
+    """DB liveness check — executes a lightweight query against PostgreSQL."""
+    from sqlalchemy import text
+    from database import AsyncSessionLocal
+
+    start = time.monotonic()
+    try:
+        async with AsyncSessionLocal() as session:
+            result = await session.execute(text("SELECT 1"))
+            result.fetchone()
+        latency_ms = int((time.monotonic() - start) * 1000)
+        return {"status": "healthy", "db": "connected", "latency_ms": latency_ms}
+    except Exception as e:
+        return {"status": "unhealthy", "db": "error", "detail": str(e)}
+
+
+# ── Root ──────────────────────────────────────────────────────────────────────
+@app.get("/", tags=["System"])
+async def root():
+    return {
+        "message": "Medical RAG Platform API",
+        "docs": "/docs",
+        "health": "/health",
+    }
+
+
+# ── Debug Routes (development only — remove before production) ─────────────────
+@app.get("/api/v1/debug/tenant", tags=["Debug"])
+async def debug_tenant(
+    request: Request,
+    doctor_id: uuid.UUID = Depends(require_doctor),
+):
+    """
+    Week 2 verification endpoint.
+    Returns the resolved tenant context from the X-Doctor-ID header.
+    Also queries the DB to confirm the doctor exists.
+
+    Test with:
+      curl -H "X-Doctor-ID: 00000000-0000-0000-0000-000000000001" \\
+           http://localhost:8000/api/v1/debug/tenant
+    """
+    from sqlalchemy import select
+    from database import AsyncSessionLocal
+    from models import Doctor
+
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(Doctor.name, Doctor.slug, Doctor.llm_model, Doctor.is_active)
+            .where(Doctor.id == doctor_id)
+        )
+        row = result.first()
+
+    if not row:
+        return {
+            "tenant_resolved": True,
+            "doctor_id": str(doctor_id),
+            "warning": "Doctor ID resolved from header but NOT found in database",
+        }
+
+    return {
+        "tenant_resolved": True,
+        "doctor_id": str(doctor_id),
+        "doctor_name": row.name,
+        "doctor_slug": row.slug,
+        "llm_model": row.llm_model,
+        "is_active": row.is_active,
+    }
+
+
+@app.get("/api/v1/debug/no-tenant", tags=["Debug"])
+async def debug_no_tenant(doctor_id: Optional[uuid.UUID] = Depends(get_doctor_id)):
+    """
+    Shows behavior when X-Doctor-ID header is NOT required (optional tenant).
+    Used to test routes that allow anonymous access.
+    """
+    return {
+        "doctor_id": str(doctor_id) if doctor_id else None,
+        "has_tenant": doctor_id is not None,
+    }
