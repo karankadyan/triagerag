@@ -7,6 +7,9 @@ from .loaders.base import LoadedPage
 from .chunkers.recursive_chunker import RecursiveChunker
 from .chunkers.semantic_chunker import SemanticChunker
 from .chunkers.base import ChunkResult
+from .embedder import Embedder
+from .context_tagger import ContextTagger
+from .pipeline import IngestionPipeline, PipelineConfig, PipelineResult
 
 __all__ = [
     "LoaderFactory",
@@ -14,4 +17,10 @@ __all__ = [
     "RecursiveChunker",
     "SemanticChunker",
     "ChunkResult",
+    "Embedder",
+    "ContextTagger",
+    "IngestionPipeline",
+    "PipelineConfig",
+    "PipelineResult",
 ]
+

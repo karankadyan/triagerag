@@ -3,6 +3,7 @@ Medical RAG Platform — FastAPI Application Entry Point
 
 Week 1: health check + CORS + basic app structure
 Week 2: tenant middleware + /api/v1/debug/tenant route + ORM model loading
+Week 4: ingest router (upload, status, similarity search)
 """
 import time
 import uuid
@@ -50,6 +51,10 @@ app = FastAPI(
     redoc_url="/redoc",
     lifespan=lifespan,
 )
+
+# ── Routers ───────────────────────────────────────────────────────────────────
+from routers.ingest import router as ingest_router  # noqa: E402
+app.include_router(ingest_router)
 
 # ── Middleware ────────────────────────────────────────────────────────────────
 # Order matters: TenantMiddleware runs first, then CORS
