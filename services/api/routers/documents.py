@@ -163,6 +163,14 @@ async def upload_document(
         )
         await pipeline.run(config)
 
+    # Invalidate BM25 index so next chat query rebuilds with the new document
+    try:
+        from rag.bm25_retriever import BM25Retriever
+        BM25Retriever(db_session_factory=AsyncSessionLocal).invalidate(doctor_id)
+    except Exception:
+        pass  # Non-critical
+
+
     return UploadResponse(
         document_id=doc_id,
         filename=file.filename,
@@ -305,6 +313,13 @@ async def delete_document(document_id: str):
             Path(doc.file_path).unlink()
     except Exception as e:
         logger.warning("Could not remove file %s: %s", doc.file_path, e)
+
+    # Invalidate BM25 index so it's rebuilt without the deleted document
+    try:
+        from rag.bm25_retriever import BM25Retriever
+        BM25Retriever(db_session_factory=AsyncSessionLocal).invalidate(str(DEV_DOCTOR_ID))
+    except Exception:
+        pass  # Non-critical
 
     return DeleteResponse(
         document_id=document_id,

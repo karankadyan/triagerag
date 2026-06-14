@@ -24,4 +24,7 @@ langchain-community>=0.3.0
 # ── Week 5: Celery async workers ───────────────────────────────────────────────
 celery[redis]>=5.4.0
 flower>=2.0.0
+# ── Week 6: Hybrid Search ──────────────────────────────────────────────────────
+rank-bm25>=0.2.2
+nltk>=3.9.0
 

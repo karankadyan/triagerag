@@ -1,16 +1,14 @@
 """
-Chat Router — Basic RAG Q&A endpoint (Week 5).
+Chat Router — RAG Q&A endpoint (Week 5 base, Week 6 upgraded to hybrid retrieval).
 
-This is the core product feature: a doctor's patient asks a question,
-the system retrieves relevant chunks from the doctor's knowledge base,
-and returns a grounded answer with citations.
-
-Week 5: simple single-turn retrieve → answer pipeline
+Week 5: simple vector-only retrieve → answer
+Week 6: hybrid (vector + BM25 + RRF) retrieval for higher accuracy
 Week 7: replaced by LangGraph agent with self-correction
 Week 8: adds review queue routing for low-confidence answers
 
-Endpoint:
-  POST /api/v1/chat/{doctor_id}
+Endpoints:
+  POST /api/v1/chat/{doctor_id}         — Full RAG Q&A
+  POST /api/v1/chat/{doctor_id}/debug   — Compare vector vs BM25 vs hybrid rankings
 """
 import logging
 import time
@@ -103,14 +101,9 @@ async def chat(doctor_id: str, body: ChatRequest):
 
     t0 = time.monotonic()
 
-    # ── Step 1: Retrieve ──────────────────────────────────────────────────────
-    embedder = Embedder.from_settings(settings)
-    retriever = VectorRetriever(
-        db_session_factory=db_factory,
-        embedder=embedder,
-        top_k=body.top_k,
-        min_similarity=body.min_similarity,
-    )
+    # ── Step 1: Retrieve (Week 6: Hybrid = vector + BM25 + RRF) ─────────────
+    from rag.hybrid_retriever import HybridRetriever
+    retriever = HybridRetriever.from_settings(settings, db_session_factory=db_factory)
 
     try:
         chunks = await retriever.retrieve(
@@ -174,4 +167,86 @@ async def chat(doctor_id: str, body: ChatRequest):
         chunks_retrieved=len(chunks),
         had_context=result.had_context,
         doctor_id=resolved_doctor_id,
+    )
+
+
+# ── Debug: side-by-side retrieval comparison ──────────────────────────────────
+
+class DebugRankEntry(BaseModel):
+    rank: int
+    chunk_id: str
+    filename: str
+    page_number: Optional[int]
+    score: float
+    preview: str
+
+
+class DebugResponse(BaseModel):
+    query: str
+    vector_top: list[DebugRankEntry]
+    bm25_top: list[DebugRankEntry]
+    hybrid_top: list[DebugRankEntry]
+    note: str = "similarity field = cosine for vector, normalized BM25 for sparse, RRF score for hybrid"
+
+
+@router.post("/{doctor_id}/debug", response_model=DebugResponse, tags=["Debug"])
+async def chat_debug(doctor_id: str, body: ChatRequest):
+    """
+    Compare vector-only vs BM25-only vs hybrid RRF rankings for the same query.
+
+    Use this to understand retrieval quality and tune parameters.
+    No LLM generation is performed — purely retrieval comparison.
+
+    Example use case:
+      - Query: "lisinopril" → BM25 should rank exact mentions higher than vector
+      - Query: "what medications lower blood pressure?" → vector should rank semantically
+      - Hybrid should combine the best of both
+    """
+    import os, sys
+    api_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    services_path = os.path.abspath(os.path.join(api_path, ".."))
+    for p in [api_path, services_path]:
+        if p not in sys.path:
+            sys.path.insert(0, p)
+
+    from config import get_settings
+    from database import AsyncSessionLocal as db_factory
+    from rag.hybrid_retriever import HybridRetriever
+
+    if not body.query.strip():
+        raise HTTPException(status_code=422, detail="Query cannot be empty")
+
+    settings = get_settings()
+    retriever = HybridRetriever.from_settings(settings, db_session_factory=db_factory)
+
+    debug_data = await retriever.retrieve_with_debug(
+        query=body.query,
+        doctor_id=DEV_DOCTOR_ID,
+        top_k=body.top_k,
+    )
+
+    def fmt_list(items, use_fused=False) -> list[DebugRankEntry]:
+        result = []
+        for i, item in enumerate(items):
+            if use_fused:
+                chunk = item.chunk
+                score = item.rrf_score
+            else:
+                chunk = item
+                score = item.similarity
+            result.append(DebugRankEntry(
+                rank=i + 1,
+                chunk_id=chunk.chunk_id[:8] + "...",
+                filename=chunk.filename,
+                page_number=chunk.page_number,
+                score=round(score, 5),
+                preview=chunk.content[:100] + "...",
+            ))
+        return result
+
+    return DebugResponse(
+        query=body.query,
+        vector_top=fmt_list(debug_data["vector_top"]),
+        bm25_top=fmt_list(debug_data["bm25_top"]),
+        hybrid_top=fmt_list(debug_data["hybrid_top"], use_fused=True),
     )

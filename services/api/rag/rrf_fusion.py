@@ -1,0 +1,140 @@
+"""
+Reciprocal Rank Fusion (RRF) — combines multiple ranked result lists.
+
+Algorithm (Cormack et al., 2009):
+  For each document d across all ranked lists L:
+    score(d) = Σ 1 / (k + rank_i(d))
+
+  where:
+    k    = 60 (standard constant — dampens the impact of very high ranks)
+    rank = 1-indexed position in the ranked list
+
+Why 60?
+  The k=60 constant was empirically chosen by Cormack et al. (2009) through
+  experiments on TREC data. It prevents a rank-1 result from dominating too
+  heavily over rank-2. For medical retrieval we keep k=60 (standard).
+
+Why not just average scores?
+  Vector similarity (cosine, 0–1) and BM25 scores are on completely different
+  scales. Averaging them directly would either over-weight or under-weight one
+  method. RRF uses only *rank positions*, not raw scores — so it's scale-invariant
+  and works regardless of the scoring function.
+
+Example:
+  Vector results: [A (rank 1), B (rank 2), C (rank 3)]
+  BM25 results:   [B (rank 1), C (rank 2), A (rank 3)]
+
+  RRF scores:
+    A: 1/(60+1) + 1/(60+3) = 0.01639 + 0.01563 = 0.03202
+    B: 1/(60+2) + 1/(60+1) = 0.01613 + 0.01639 = 0.03252  ← wins
+    C: 1/(60+3) + 1/(60+2) = 0.01563 + 0.01613 = 0.03175
+
+  B wins because it ranked well in *both* lists — exactly what we want.
+"""
+from dataclasses import dataclass
+from typing import Optional
+
+from rag.retriever import RetrievedChunk
+
+
+RRF_K = 60  # Standard RRF constant (Cormack et al., 2009)
+
+
+@dataclass
+class FusedResult:
+    """A document with its RRF fusion score and source rankings."""
+    chunk: RetrievedChunk
+    rrf_score: float
+    vector_rank: Optional[int]   # 1-indexed rank in vector results (None if not present)
+    bm25_rank: Optional[int]     # 1-indexed rank in BM25 results (None if not present)
+    vector_similarity: Optional[float]  # Original cosine similarity
+    bm25_score: Optional[float]         # Normalized BM25 score
+
+    def to_retrieved_chunk(self) -> RetrievedChunk:
+        """
+        Convert back to RetrievedChunk for use in the existing pipeline.
+        Uses the RRF score as the similarity field (for display purposes).
+        """
+        result = RetrievedChunk(
+            chunk_id=self.chunk.chunk_id,
+            document_id=self.chunk.document_id,
+            filename=self.chunk.filename,
+            content=self.chunk.content,
+            context=self.chunk.context,
+            page_number=self.chunk.page_number,
+            section_title=self.chunk.section_title,
+            similarity=round(self.rrf_score, 6),
+            trust_level=self.chunk.trust_level,
+        )
+        return result
+
+
+def reciprocal_rank_fusion(
+    vector_results: list[RetrievedChunk],
+    bm25_results: list[RetrievedChunk],
+    top_k: int = 5,
+    k: int = RRF_K,
+    vector_weight: float = 0.6,   # Slightly favour semantic search in medical domain
+    bm25_weight: float = 0.4,
+) -> list[FusedResult]:
+    """
+    Merge two ranked result lists using Reciprocal Rank Fusion.
+
+    Args:
+        vector_results: Chunks ranked by cosine similarity (dense retrieval).
+        bm25_results:   Chunks ranked by BM25 score (sparse retrieval).
+        top_k:          Number of results to return.
+        k:              RRF constant (default 60, per Cormack 2009).
+        vector_weight:  Multiplier applied to vector RRF contribution.
+        bm25_weight:    Multiplier applied to BM25 RRF contribution.
+
+    Returns:
+        list[FusedResult] sorted by RRF score descending, length ≤ top_k.
+    """
+    # Build chunk_id → score accumulator
+    scores: dict[str, float] = {}
+    vector_rank_map: dict[str, int] = {}
+    bm25_rank_map: dict[str, int] = {}
+    vector_sim_map: dict[str, float] = {}
+    bm25_sim_map: dict[str, float] = {}
+
+    # Build a unified lookup of chunk_id → RetrievedChunk
+    all_chunks: dict[str, RetrievedChunk] = {}
+
+    # ── Vector contributions ───────────────────────────────────────────────────
+    for rank_0, chunk in enumerate(vector_results):
+        rank_1 = rank_0 + 1  # 1-indexed
+        cid = chunk.chunk_id
+        rrf_contribution = vector_weight * (1.0 / (k + rank_1))
+        scores[cid] = scores.get(cid, 0.0) + rrf_contribution
+        vector_rank_map[cid] = rank_1
+        vector_sim_map[cid] = chunk.similarity
+        all_chunks[cid] = chunk
+
+    # ── BM25 contributions ────────────────────────────────────────────────────
+    for rank_0, chunk in enumerate(bm25_results):
+        rank_1 = rank_0 + 1  # 1-indexed
+        cid = chunk.chunk_id
+        rrf_contribution = bm25_weight * (1.0 / (k + rank_1))
+        scores[cid] = scores.get(cid, 0.0) + rrf_contribution
+        bm25_rank_map[cid] = rank_1
+        bm25_sim_map[cid] = chunk.similarity
+        if cid not in all_chunks:
+            all_chunks[cid] = chunk
+
+    # ── Sort by RRF score ─────────────────────────────────────────────────────
+    sorted_ids = sorted(scores.keys(), key=lambda cid: scores[cid], reverse=True)
+
+    fused = []
+    for cid in sorted_ids[:top_k]:
+        chunk = all_chunks[cid]
+        fused.append(FusedResult(
+            chunk=chunk,
+            rrf_score=scores[cid],
+            vector_rank=vector_rank_map.get(cid),
+            bm25_rank=bm25_rank_map.get(cid),
+            vector_similarity=vector_sim_map.get(cid),
+            bm25_score=bm25_sim_map.get(cid),
+        ))
+
+    return fused
