@@ -52,6 +52,10 @@ class ChatResponse(BaseModel):
     chunks_retrieved: int
     had_context: bool
     doctor_id: str
+    # Week 7: agent metadata
+    grader_decision: str = "pending"
+    grader_reasoning: str = ""
+    node_timings: dict = {}
 
 
 # ── Endpoint ──────────────────────────────────────────────────────────────────
@@ -61,112 +65,79 @@ async def chat(doctor_id: str, body: ChatRequest):
     """
     Ask a medical question and get a grounded answer from the doctor's knowledge base.
 
-    Pipeline:
-      1. Embed the query (nomic-embed-text)
-      2. Retrieve top-K most relevant chunks from the doctor's vector store
-      3. Build a grounded prompt with the retrieved context
-      4. Generate an answer using the local LLM (llama3.2:3b)
-      5. Return the answer with source citations
+    **Week 7 Agent Pipeline (LangGraph):**
+      START → retriever_node (hybrid search)
+            → grader_node (relevance check — short-circuits if irrelevant)
+            → generator_node (llama3.2:3b answer generation)
+            → END
+
+    The response includes grader_decision and node_timings so you can see
+    exactly what the agent decided and how long each step took.
 
     The doctor_id in the URL scopes the search to that doctor's documents only.
-    Currently using the dev doctor ID — Week 13 adds JWT auth.
+    Week 13 adds JWT auth — for now the dev doctor ID is used.
 
-    **Typical latency:** 5–30s (mostly LLM generation time)
+    **Typical latency:** 20–40s (retrieval + grading + generation in sequence)
     """
     import os, sys
     api_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     services_path = os.path.abspath(os.path.join(api_path, ".."))
-    for p in [api_path, services_path]:
+    agent_path = os.path.abspath(os.path.join(services_path, "agent"))
+    for p in [api_path, services_path, agent_path]:
         if p not in sys.path:
             sys.path.insert(0, p)
-
-    from config import get_settings
-    from database import AsyncSessionLocal, AsyncSessionLocal as db_factory
-    from ingestion.embedder import Embedder
-    from rag.retriever import VectorRetriever
-    from rag.prompt_builder import build_prompt
-    from rag.generator import Generator
-
-    settings = get_settings()
 
     if not body.query.strip():
         raise HTTPException(status_code=422, detail="Query cannot be empty")
 
-    # Validate + resolve doctor_id (dev: use hardcoded dev doctor)
-    resolved_doctor_id = DEV_DOCTOR_ID
     try:
-        uuid.UUID(doctor_id)  # Validate format
+        uuid.UUID(doctor_id)
     except ValueError:
         raise HTTPException(status_code=422, detail="Invalid doctor_id format")
 
     t0 = time.monotonic()
 
-    # ── Step 1: Retrieve (Week 6: Hybrid = vector + BM25 + RRF) ─────────────
-    from rag.hybrid_retriever import HybridRetriever
-    retriever = HybridRetriever.from_settings(settings, db_session_factory=db_factory)
-
+    # ── Run the agent graph ────────────────────────────────────────────────────
     try:
-        chunks = await retriever.retrieve(
+        from agent.graph import run_agent
+        final_state = await run_agent(
             query=body.query,
-            doctor_id=resolved_doctor_id,
+            doctor_id=DEV_DOCTOR_ID,
+            top_k=body.top_k,
             document_ids=body.document_ids,
+            trace=True,
         )
     except Exception as e:
-        logger.error("Retrieval failed: %s", e)
-        raise HTTPException(status_code=503, detail=f"Retrieval error: {e}")
-
-    # ── Step 2: Build prompt ──────────────────────────────────────────────────
-    prompt = build_prompt(
-        query=body.query,
-        chunks=chunks,
-        disclaimer=None,  # Week 10: load from Doctor.disclaimer
-    )
-
-    logger.info(
-        "Chat: query=%r retrieved=%d chunks_in_prompt=%d total_chars=%d",
-        body.query[:50], len(chunks), prompt.chunks_used, prompt.total_chars
-    )
-
-    # ── Step 3: Generate ──────────────────────────────────────────────────────
-    generator = Generator.from_settings(settings)
-
-    try:
-        result = await generator.generate(
-            system_prompt=prompt.system,
-            user_prompt=prompt.user,
-            chunks_used=prompt.chunks_used,
-            had_context=prompt.has_context,
-        )
-    except TimeoutError as e:
-        raise HTTPException(status_code=504, detail=str(e))
-    except Exception as e:
-        logger.error("Generation failed: %s", e)
-        raise HTTPException(status_code=503, detail=f"LLM generation error: {e}")
+        logger.error("Agent graph failed: %s", e, exc_info=True)
+        raise HTTPException(status_code=503, detail=f"Agent error: {e}")
 
     total_latency = int((time.monotonic() - t0) * 1000)
 
-    # ── Step 4: Build response ────────────────────────────────────────────────
+    # ── Build API response from final state ────────────────────────────────────
     sources = [
         SourceChunk(
-            chunk_id=c.chunk_id,
-            filename=c.filename,
-            page_number=c.page_number,
-            section_title=c.section_title,
-            similarity=c.similarity,
-            preview=c.content[:200] + ("..." if len(c.content) > 200 else ""),
+            chunk_id=s.get("chunk_id", ""),
+            filename=s.get("filename", ""),
+            page_number=s.get("page_number"),
+            section_title=s.get("section_title"),
+            similarity=s.get("similarity", 0.0),
+            preview=s.get("preview", ""),
         )
-        for c in chunks[:prompt.chunks_used]
+        for s in final_state.get("sources", [])
     ]
 
     return ChatResponse(
-        answer=result.answer,
+        answer=final_state.get("answer", "No answer generated."),
         query=body.query,
         sources=sources,
-        model=result.model,
+        model=final_state.get("model", "unknown"),
         latency_ms=total_latency,
-        chunks_retrieved=len(chunks),
-        had_context=result.had_context,
-        doctor_id=resolved_doctor_id,
+        chunks_retrieved=len(final_state.get("retrieved_chunks", [])),
+        had_context=final_state.get("had_context", False),
+        doctor_id=DEV_DOCTOR_ID,
+        grader_decision=final_state.get("grader_decision", "pending"),
+        grader_reasoning=final_state.get("grader_reasoning", ""),
+        node_timings=final_state.get("node_timings", {}),
     )
 
 
