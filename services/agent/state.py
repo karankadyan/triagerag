@@ -26,6 +26,7 @@ Week 9: adds safety_node and output_validator_node
 """
 from __future__ import annotations
 
+import uuid as _uuid
 from typing import Optional, TypedDict
 
 
@@ -65,6 +66,7 @@ class AgentState(TypedDict):
     model: str                          # LLM model used for generation
     node_timings: dict[str, int]        # {node_name: latency_ms}
     graph_version: str                  # "week7" | "week8" | etc.
+    trace_id: str                       # Shared ID: logs + audit_log + LangSmith (Issue 21)
 
 
 def initial_state(
@@ -72,6 +74,7 @@ def initial_state(
     doctor_id: str,
     top_k: int = 5,
     document_ids: Optional[list[str]] = None,
+    trace_id: Optional[str] = None,
 ) -> AgentState:
     """Build a fresh state dict to start a graph run."""
     return AgentState(
@@ -96,5 +99,6 @@ def initial_state(
         # Metadata
         model="",
         node_timings={},
-        graph_version="week7",
+        graph_version="week8",
+        trace_id=trace_id or str(_uuid.uuid4()),
     )

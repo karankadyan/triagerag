@@ -290,7 +290,13 @@ class IngestionPipeline:
             await session.commit()
 
     async def _insert_chunks(self, doc_id: str, config: PipelineConfig, chunks, vectors):
-        """Batch-insert Chunk rows with their embeddings."""
+        """Batch-upsert Chunk rows with their embeddings.
+
+        Uses INSERT ... ON CONFLICT DO UPDATE so re-running the pipeline
+        (e.g. after a Celery worker crash/retry) is safe — no duplicate chunks.
+        Requires UNIQUE(document_id, chunk_index) constraint (migration 7a1f3e2b9c40).
+        """
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
         from models.chunk import Chunk
 
         async with self.db_session_factory() as session:
@@ -298,26 +304,42 @@ class IngestionPipeline:
                 batch_chunks = chunks[i : i + self.CHUNK_INSERT_BATCH]
                 batch_vectors = vectors[i : i + self.CHUNK_INSERT_BATCH]
 
-                for chunk, vector in zip(batch_chunks, batch_vectors):
-                    db_chunk = Chunk(
-                        id=uuid.uuid4(),
-                        doctor_id=uuid.UUID(config.doctor_id),
-                        document_id=uuid.UUID(doc_id),
-                        content=chunk.content,
-                        context=chunk.context,
-                        embedding=vector,
-                        chunk_index=chunk.chunk_index,
-                        page_number=chunk.page_number,
-                        section_title=chunk.section_title,
-                        extra_metadata=chunk.extra_metadata,
-                    )
-                    session.add(db_chunk)
+                rows = [
+                    {
+                        "id": uuid.uuid4(),
+                        "doctor_id": uuid.UUID(config.doctor_id),
+                        "document_id": uuid.UUID(doc_id),
+                        "content": chunk.content,
+                        "context": chunk.context,
+                        "embedding": vector,
+                        "chunk_index": chunk.chunk_index,
+                        "page_number": chunk.page_number,
+                        "section_title": chunk.section_title,
+                        "metadata": chunk.extra_metadata,
+                    }
+                    for chunk, vector in zip(batch_chunks, batch_vectors)
+                ]
 
+                stmt = pg_insert(Chunk.__table__).values(rows)
+                stmt = stmt.on_conflict_do_update(
+                    constraint="uq_chunks_document_id_chunk_index",
+                    set_={
+                        # Update everything except id, doctor_id, document_id, chunk_index
+                        "content": stmt.excluded.content,
+                        "context": stmt.excluded.context,
+                        "embedding": stmt.excluded.embedding,
+                        "page_number": stmt.excluded.page_number,
+                        "section_title": stmt.excluded.section_title,
+                        "metadata": stmt.excluded.metadata,
+                    },
+                )
+                await session.execute(stmt)
                 await session.commit()
                 logger.debug(
-                    "Inserted chunks batch %d-%d",
+                    "Upserted chunks batch %d-%d",
                     i, i + len(batch_chunks)
                 )
+
 
     async def _mark_indexed(self, doc_id: str, chunk_count: int, total_tokens: int):
         """Update Document.status → 'indexed' and set chunk_count."""

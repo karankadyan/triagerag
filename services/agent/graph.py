@@ -1,7 +1,7 @@
 """
 Agent Graph — the LangGraph StateGraph wiring all nodes together.
 
-Week 7 Graph:
+Week 8 Graph (updated from Week 7):
 
   START
     │
@@ -13,8 +13,13 @@ Week 7 Graph:
     │
     ├── "relevant"     ──→  generator_node  ──→  END
     │
-    └── "not_relevant" ──→  END (answer = "I don't have info...")
-                            ↑ Week 8: → query_rewriter_node → back to retriever
+    └── "not_relevant" ──→  fallback_node   ──→  END
+                             ↑ Week 8: query_rewriter_node checks retry_count first
+
+Changes from Week 7:
+  - fallback_node wired in (not_relevant → fallback → END instead of naked END)
+  - trace_id threaded through run_agent for correlation (Issue 21)
+  - graph_version = "week8"
 
 Usage:
     from agent.graph import build_graph, run_agent
@@ -22,6 +27,7 @@ Usage:
     result = await run_agent(query="lisinopril dosing", doctor_id="...")
     print(result["answer"])
     print(result["node_timings"])
+    print(result["trace_id"])   # Use this to correlate with logs/audit_logs
 
 The graph is compiled once and reused across requests.
 """
@@ -43,8 +49,7 @@ def build_graph():
     Compile the LangGraph StateGraph.
 
     Returns a compiled graph (CompiledStateGraph) that can be invoked
-    with ainvoke() or invoked synchronously with invoke().
-
+    with ainvoke() or invoked synchronously with invoke().\n
     The compiled graph is thread-safe and should be created once at startup
     and reused across requests (it's stateless between invocations).
     """
@@ -54,6 +59,7 @@ def build_graph():
     from agent.nodes.retriever_node import retriever_node
     from agent.nodes.grader_node import grader_node, route_after_grader
     from agent.nodes.generator_node import generator_node
+    from agent.nodes.fallback_node import fallback_node
 
     # ── Build the graph ────────────────────────────────────────────────────────
     builder = StateGraph(AgentState)
@@ -62,6 +68,7 @@ def build_graph():
     builder.add_node("retriever_node", retriever_node)
     builder.add_node("grader_node", grader_node)
     builder.add_node("generator_node", generator_node)
+    builder.add_node("fallback_node", fallback_node)
 
     # ── Wire edges ─────────────────────────────────────────────────────────────
     # Entry point
@@ -70,25 +77,27 @@ def build_graph():
     # Retriever → Grader (always)
     builder.add_edge("retriever_node", "grader_node")
 
-    # Grader → (conditional) Generator or END
+    # Grader → (conditional) Generator or Fallback
     builder.add_conditional_edges(
         "grader_node",
         route_after_grader,
         {
             "generator_node": "generator_node",
-            "__end__": END,
+            # Week 7 went to __end__ directly; Week 8 routes to fallback first
+            "__end__": "fallback_node",
         },
     )
 
-    # Generator → END
+    # Both terminal nodes → END
     builder.add_edge("generator_node", END)
+    builder.add_edge("fallback_node", END)
 
     # ── Compile ────────────────────────────────────────────────────────────────
     compiled = builder.compile()
 
     logger.info(
-        "Agent graph compiled (Week 7): "
-        "START → retriever → grader → [generator | END]"
+        "Agent graph compiled (Week 8): "
+        "START → retriever → grader → [generator → END | fallback → END]"
     )
     return compiled
 
@@ -110,6 +119,7 @@ async def run_agent(
     doctor_id: str,
     top_k: int = 5,
     document_ids: Optional[list[str]] = None,
+    trace_id: Optional[str] = None,
     trace: bool = False,
 ) -> dict[str, Any]:
     """
@@ -120,10 +130,11 @@ async def run_agent(
         doctor_id:    Tenant isolation — scopes retrieval.
         top_k:        Number of chunks to retrieve.
         document_ids: Optional whitelist of document IDs.
-        trace:        If True, include step-by-step node transitions in result.
+        trace_id:     Correlation ID (generated if not provided). Store in audit_logs.
+        trace:        If True, log step-by-step node transitions.
 
     Returns:
-        The final AgentState dict with answer, sources, node_timings, etc.
+        The final AgentState dict with answer, sources, node_timings, trace_id, etc.
     """
     from agent.state import initial_state
 
@@ -132,18 +143,25 @@ async def run_agent(
         doctor_id=doctor_id,
         top_k=top_k,
         document_ids=document_ids,
+        trace_id=trace_id,
     )
 
     graph = get_graph()
 
-    config = {"recursion_limit": 10}  # Safety guard against infinite loops
+    config = {"recursion_limit": 25}  # Week 8 retry loops need higher limit
+
+    logger.info(
+        "run_agent start: trace_id=%s query=%r doctor_id=%s",
+        state["trace_id"], query[:60], doctor_id
+    )
 
     # Run the graph asynchronously
     final_state = await graph.ainvoke(state, config=config)
 
     if trace:
         logger.info(
-            "Agent trace: retrieved=%d grader=%s answer_len=%d timings=%s",
+            "Agent trace: trace_id=%s retrieved=%d grader=%s answer_len=%d timings=%s",
+            final_state.get("trace_id"),
             len(final_state.get("retrieved_chunks", [])),
             final_state.get("grader_decision"),
             len(final_state.get("answer", "")),
