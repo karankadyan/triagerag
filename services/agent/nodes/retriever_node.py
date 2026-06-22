@@ -45,8 +45,14 @@ async def retriever_node(state: dict) -> dict[str, Any]:
 
     settings = get_settings()
 
-    # Week 8: use rewritten query if available
-    effective_query = state.get("rewritten_query") or state["query"]
+    # Query priority: sanitized (PII-masked) > rewritten > original
+    # sanitized_query: set by input_sanitizer_node (Week 9)
+    # rewritten_query: set by query_rewriter_node (Week 8)
+    effective_query = (
+        state.get("sanitized_query")
+        or state.get("rewritten_query")
+        or state["query"]
+    )
     doctor_id = state["doctor_id"]
     top_k = state.get("top_k", 5)
     document_ids = state.get("document_ids")

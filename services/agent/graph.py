@@ -1,41 +1,50 @@
 """
 Agent Graph — the LangGraph StateGraph wiring all nodes together.
 
-Week 8 Graph:
+Week 9 Graph:
 
   START
     │
     ▼
-  retriever_node ─────────────────────────────────────────────────────┐
-    │                                                                  │
-    ▼                                                                  │ (rewriter loop)
-  grader_node                                                          │
-    │                                                                  │
-    ├── "relevant" ──────────────→ output_validator_node ─→ generator_node ─→ END
+  safety_node ─── emergency_detected=True ──────────────────────────────→ END
+    │
+    │ (CLEAR)
+    ▼
+  input_sanitizer_node
+    │
+    ▼
+  retriever_node ──────────────────────────────────────────────────────┐
+    │                                                                   │ (rewriter loop)
+    ▼                                                                   │
+  grader_node                                                           │
+    │                                                                   │
+    ├── "relevant" ────→ output_validator_node ─→ generator_node ─→ disclaimer_appender_node ─→ END
     │
     └── "not_relevant"
-          ├── retry_count < max_retries ──→ query_rewriter_node ───────┘
-          └── retry_count >= max_retries → fallback_node ──────────────→ END
+          ├── retry_count < max_retries ──→ query_rewriter_node ────────┘
+          └── retry_count >= max_retries → fallback_node ───────────────→ END
 
 Node summary:
-  retriever_node       — Hybrid search (vector + BM25 + RRF)
-  grader_node          — Similarity threshold relevance check
-  query_rewriter_node  — Reformulate query using LLM (llama3.2:3b)
-  output_validator_node— Confidence scoring + review_queue write
-  generator_node       — Answer generation via LLM
-  fallback_node        — Structured "not found" response (no LLM)
+  safety_node            — Two-tier emergency detection (regex + LLM)
+  input_sanitizer_node   — PII masking (presidio)
+  retriever_node         — Hybrid search (vector + BM25 + RRF)
+  grader_node            — Similarity threshold relevance check
+  query_rewriter_node    — Reformulate query using LLM (llama3.2:3b)
+  output_validator_node  — Confidence scoring + review_queue write
+  generator_node         — Answer generation via LLM
+  disclaimer_appender_node — Append doctor's medical disclaimer
+  fallback_node          — Structured "not found" response (no LLM)
 
 Usage:
     from agent.graph import run_agent
 
     result = await run_agent(query="lisinopril dosing", doctor_id="...")
     print(result["answer"])
+    print(result["emergency_detected"])
+    print(result["pii_found"])
     print(result["confidence_score"])
-    print(result["flagged_for_review"])
     print(result["node_timings"])
     print(result["trace_id"])
-
-The compiled graph is a singleton — built once at startup, reused per request.
 """
 import logging
 import sys
@@ -44,7 +53,6 @@ from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
-# Ensure API package imports work from the agent service
 _api_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "api"))
 if _api_dir not in sys.path:
     sys.path.insert(0, _api_dir)
@@ -52,7 +60,7 @@ if _api_dir not in sys.path:
 
 def build_graph():
     """
-    Compile the Week 8 LangGraph StateGraph.
+    Compile the Week 9 LangGraph StateGraph.
 
     The compiled graph is thread-safe and should be created once at startup
     and reused across requests (stateless between invocations).
@@ -60,62 +68,83 @@ def build_graph():
     from langgraph.graph import StateGraph, END, START
 
     from agent.state import AgentState
+    from agent.nodes.safety_node import safety_node, route_after_safety
+    from agent.nodes.input_sanitizer_node import input_sanitizer_node
     from agent.nodes.retriever_node import retriever_node
     from agent.nodes.grader_node import grader_node, route_after_grader
     from agent.nodes.query_rewriter_node import query_rewriter_node
     from agent.nodes.output_validator_node import output_validator_node
     from agent.nodes.generator_node import generator_node
+    from agent.nodes.disclaimer_appender_node import disclaimer_appender_node
     from agent.nodes.fallback_node import fallback_node
 
-    # ── Build ──────────────────────────────────────────────────────────────────
     builder = StateGraph(AgentState)
 
-    # Register all Week 8 nodes
+    # ── Register all Week 9 nodes ──────────────────────────────────────────────
+    builder.add_node("safety_node", safety_node)
+    builder.add_node("input_sanitizer_node", input_sanitizer_node)
     builder.add_node("retriever_node", retriever_node)
     builder.add_node("grader_node", grader_node)
     builder.add_node("query_rewriter_node", query_rewriter_node)
     builder.add_node("output_validator_node", output_validator_node)
     builder.add_node("generator_node", generator_node)
+    builder.add_node("disclaimer_appender_node", disclaimer_appender_node)
     builder.add_node("fallback_node", fallback_node)
 
     # ── Wire edges ─────────────────────────────────────────────────────────────
 
-    # Entry point
-    builder.add_edge(START, "retriever_node")
+    # Entry: every query goes through safety first
+    builder.add_edge(START, "safety_node")
+
+    # Safety → (conditional):
+    #   "__end__" if emergency detected (routes to fallback for consistent answer field)
+    #   "input_sanitizer_node" if clear
+    builder.add_conditional_edges(
+        "safety_node",
+        route_after_safety,
+        {
+            "__end__": END,                        # Emergency: exit immediately
+            "input_sanitizer_node": "input_sanitizer_node",
+        },
+    )
+
+    # Sanitizer → Retriever (always)
+    builder.add_edge("input_sanitizer_node", "retriever_node")
 
     # Retriever → Grader (always)
     builder.add_edge("retriever_node", "grader_node")
 
     # Grader → (conditional):
-    #   "generator_node" if relevant
+    #   "generator_node" if relevant → routes to output_validator first
     #   "query_rewriter_node" if not_relevant AND retries remain
     #   "__end__" (→ fallback_node) if retries exhausted
     builder.add_conditional_edges(
         "grader_node",
         route_after_grader,
         {
-            "generator_node": "output_validator_node",  # relevant → validate first
+            "generator_node": "output_validator_node",   # relevant → validate first
             "query_rewriter_node": "query_rewriter_node",
             "__end__": "fallback_node",
         },
     )
 
-    # Rewriter → back to Retriever (the retry loop)
+    # Rewriter → back to Retriever (retry loop)
     builder.add_edge("query_rewriter_node", "retriever_node")
 
-    # Output validator → Generator (confidence scored, then generate)
+    # Output validator → Generator → Disclaimer
     builder.add_edge("output_validator_node", "generator_node")
+    builder.add_edge("generator_node", "disclaimer_appender_node")
 
     # Terminal nodes → END
-    builder.add_edge("generator_node", END)
+    builder.add_edge("disclaimer_appender_node", END)
     builder.add_edge("fallback_node", END)
 
-    # ── Compile ────────────────────────────────────────────────────────────────
     compiled = builder.compile()
 
     logger.info(
-        "Agent graph compiled (Week 8): "
-        "retriever → grader → [rewriter↺ | validator → generator | fallback] → END"
+        "Agent graph compiled (Week 9): "
+        "safety → sanitizer → retriever → grader → "
+        "[rewriter↺ | validator → generator → disclaimer | fallback] → END"
     )
     return compiled
 
@@ -148,27 +177,21 @@ async def run_agent(
     trace: bool = False,
 ) -> dict[str, Any]:
     """
-    Run the full Week 8 agent graph for a single query.
-
-    Args:
-        query:        The user's clinical question.
-        doctor_id:    Tenant isolation — scopes retrieval.
-        top_k:        Number of chunks to retrieve per pass.
-        document_ids: Optional whitelist of document IDs.
-        trace_id:     Correlation ID (auto-generated if not provided).
-        max_retries:  Max query rewrites before giving up (overridden by doctor.max_retries).
-        trace:        If True, emit detailed trace log.
+    Run the full Week 9 agent graph for a single query.
 
     Returns:
         Final AgentState dict. Key fields:
-          answer           — the generated answer (or fallback message)
-          confidence_score — float 0.0–1.0
-          flagged_for_review — bool
-          review_queue_id  — UUID string if flagged, else None
-          grader_decision  — "relevant" | "not_relevant"
-          retry_count      — number of rewrites performed
-          node_timings     — per-node latency dict (ms)
-          trace_id         — correlation ID for logs + audit_logs
+          answer              — generated answer, emergency response, or fallback
+          emergency_detected  — bool: True if query was an emergency
+          emergency_type      — "cardiac" | "stroke" | "mental_health" | etc.
+          pii_found           — bool: True if PII was detected and masked
+          pii_types           — list of entity types found (PERSON, PHONE...)
+          confidence_score    — float 0.0–1.0
+          flagged_for_review  — bool
+          grader_decision     — "relevant" | "not_relevant"
+          retry_count         — number of rewrites performed
+          node_timings        — per-node latency dict (ms)
+          trace_id            — correlation ID
     """
     from agent.state import initial_state
 
@@ -183,28 +206,28 @@ async def run_agent(
 
     graph = get_graph()
 
-    # recursion_limit must cover: retriever + grader + (rewriter + retriever + grader) × max_retries
-    # = 3 + 3 × max_retries nodes; set 25 as safe upper bound
-    config = {"recursion_limit": 25}
+    # recursion_limit: safety(1) + sanitizer(1) + retriever(1) + grader(1) +
+    #   (rewriter + retriever + grader) × max_retries + validator(1) + gen(1) + disclaimer(1) + fallback(1)
+    config = {"recursion_limit": 30}
 
     logger.info(
-        "run_agent start: trace_id=%s query=%r doctor_id=%s max_retries=%d",
-        state["trace_id"], query[:60], doctor_id, max_retries,
+        "run_agent start: trace_id=%s query=%r doctor_id=%s",
+        state["trace_id"], query[:60], doctor_id,
     )
 
     final_state = await graph.ainvoke(state, config=config)
 
     if trace:
         logger.info(
-            "Agent trace: trace_id=%s retrieved=%d grader=%s rewrites=%d "
-            "confidence=%.4f flagged=%s answer_len=%d timings=%s",
+            "Agent trace: trace_id=%s emergency=%s pii=%s grader=%s "
+            "rewrites=%d confidence=%.4f flagged=%s timings=%s",
             final_state.get("trace_id"),
-            len(final_state.get("retrieved_chunks", [])),
+            final_state.get("emergency_detected"),
+            final_state.get("pii_found"),
             final_state.get("grader_decision"),
             final_state.get("retry_count", 0),
             final_state.get("confidence_score", 0.0),
             final_state.get("flagged_for_review"),
-            len(final_state.get("answer", "")),
             final_state.get("node_timings"),
         )
 

@@ -13,17 +13,23 @@ Design principles:
 State flow:
   START
     ↓ (query, doctor_id injected)
+  safety_node
+    ├─ emergency_detected=True  → END (returns emergency response)
+    └─ emergency_detected=False
+      ↓
+  input_sanitizer_node
+    ↓ (sanitized_query populated, PII masked)
   retriever_node
     ↓ (retrieved_chunks populated)
   grader_node
     ↓ (grader_decision: "relevant" | "not_relevant")
-    ├─ "relevant"     → output_validator_node → generator_node → END
+    ├─ "relevant"     → output_validator_node → generator_node → disclaimer_appender_node → END
     └─ "not_relevant" → (retry_count < max_retries) → query_rewriter_node → retriever_node
                       → (retry_count >= max_retries) → fallback_node → END
 
 Week 7: sequential blueprint
 Week 8: adds retry_count loop, query_rewriter_node, output_validator_node
-Week 9: adds safety_node and input_sanitizer_node
+Week 9: adds safety_node, input_sanitizer_node, disclaimer_appender_node
 """
 from __future__ import annotations
 
@@ -70,10 +76,20 @@ class AgentState(TypedDict):
     rewritten_query: Optional[str]          # Latest rewritten query (used by retriever)
     rewrite_history: list[str]              # All rewritten queries (for review_queue storage)
 
+    # ── Safety / Emergency output (Week 9) ──────────────────────────────────
+    emergency_detected: bool                # True if safety_node detected an emergency
+    emergency_type: str                     # "cardiac" | "stroke" | "mental_health" | etc.
+    emergency_response: str                 # Ready-made emergency message
+
+    # ── Input Sanitizer output (Week 9) ───────────────────────────────────────
+    sanitized_query: Optional[str]          # Query with PII masked (used by retriever)
+    pii_found: bool                         # Whether any PII was detected
+    pii_types: list[str]                    # Entity types found (PERSON, PHONE, EMAIL...)
+
     # ── Metadata ───────────────────────────────────────────────────────────
     model: str                              # LLM model used for generation
     node_timings: dict[str, int]            # {node_name: latency_ms}
-    graph_version: str                      # "week7" | "week8" | etc.
+    graph_version: str                      # "week7" | "week8" | "week9" | etc.
     trace_id: str                           # Shared ID: logs + audit_log + LangSmith (Issue 21)
 
 
@@ -111,9 +127,17 @@ def initial_state(
         max_retries=max_retries,
         rewritten_query=None,
         rewrite_history=[],
+        # Safety (Week 9)
+        emergency_detected=False,
+        emergency_type="",
+        emergency_response="",
+        # PII sanitizer (Week 9)
+        sanitized_query=None,
+        pii_found=False,
+        pii_types=[],
         # Metadata
         model="",
         node_timings={},
-        graph_version="week8",
+        graph_version="week9",
         trace_id=trace_id or str(_uuid.uuid4()),
     )

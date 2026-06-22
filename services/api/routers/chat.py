@@ -63,6 +63,10 @@ class ChatResponse(BaseModel):
     flagged_for_review: bool = False
     review_queue_id: Optional[str] = None
     trace_id: str = ""
+    # Week 9: safety + PII
+    emergency_detected: bool = False
+    emergency_type: str = ""
+    pii_found: bool = False
 
 
 # ── Endpoint ──────────────────────────────────────────────────────────────────
@@ -161,6 +165,9 @@ async def chat(doctor_id: str, body: ChatRequest):
         flagged_for_review=final_state.get("flagged_for_review", False),
         review_queue_id=final_state.get("review_queue_id"),
         trace_id=final_state.get("trace_id", ""),
+        emergency_detected=final_state.get("emergency_detected", False),
+        emergency_type=final_state.get("emergency_type", ""),
+        pii_found=final_state.get("pii_found", False),
     )
 
 

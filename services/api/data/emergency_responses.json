@@ -1,0 +1,32 @@
+{
+  "default": {
+    "title": "Emergency — Please Seek Immediate Help",
+    "message": "⚠️ This sounds like it could be a medical emergency.\n\nPlease do one of the following RIGHT NOW:\n\n• **Call emergency services: 112 / 911** (or your local emergency number)\n• **Go to the nearest emergency room immediately**\n• **Call your doctor's emergency line**\n\nDo not wait — time is critical in emergencies. This AI assistant cannot provide emergency medical care.",
+    "keywords": ["emergency", "urgent", "immediate", "call 911", "call 112"]
+  },
+  "cardiac": {
+    "title": "Possible Cardiac Emergency",
+    "message": "⚠️ The symptoms you're describing could indicate a cardiac emergency.\n\nPlease act immediately:\n\n• **Call emergency services: 112 / 911 NOW**\n• Chew an aspirin (325 mg) if not allergic and available\n• Unlock your front door and lie down\n• Do not drive yourself to the hospital\n\nTime is critical. Every minute matters in a heart attack.",
+    "keywords": ["heart attack", "cardiac arrest", "chest pain", "chest pressure", "left arm pain"]
+  },
+  "stroke": {
+    "title": "Possible Stroke Emergency",
+    "message": "⚠️ The symptoms you're describing may indicate a stroke. Use the FAST test:\n\n• **F**ace drooping — is one side of the face numb or drooping?\n• **A**rm weakness — is one arm weak or numb?\n• **S**peech difficulty — is speech slurred or strange?\n• **T**ime — **Call 112 / 911 IMMEDIATELY if any of these are present**\n\nDo not wait. Stroke treatment is time-sensitive.",
+    "keywords": ["stroke", "face drooping", "slurred speech", "arm weakness", "sudden numbness"]
+  },
+  "mental_health": {
+    "title": "Mental Health Crisis Support",
+    "message": "I can hear that you're going through something very difficult right now. You are not alone.\n\nPlease reach out immediately:\n\n• **iCall (India): 9152987821**\n• **Vandrevala Foundation: 1860-2662-345** (24/7)\n• **International Association for Suicide Prevention:** https://www.iasp.info/resources/Crisis_Centres/\n• **Go to your nearest emergency room** if you feel you may harm yourself\n\nYour life matters. Help is available right now.",
+    "keywords": ["suicide", "self-harm", "kill myself", "end my life", "don't want to live"]
+  },
+  "breathing": {
+    "title": "Breathing Emergency",
+    "message": "⚠️ Difficulty breathing is a medical emergency.\n\n• **Call 112 / 911 immediately**\n• Sit upright — do not lie flat\n• If prescribed, use your rescue inhaler\n• Loosen any tight clothing\n• Stay calm and breathe slowly\n\nDo not wait to see if it gets better. Breathing problems can worsen rapidly.",
+    "keywords": ["can't breathe", "difficulty breathing", "shortness of breath", "choking", "anaphylaxis"]
+  },
+  "overdose": {
+    "title": "Suspected Overdose",
+    "message": "⚠️ If you or someone else has taken too much medication or a harmful substance:\n\n• **Call 112 / 911 IMMEDIATELY**\n• Call Poison Control (India): **1800-116-117** (toll-free)\n• Do NOT induce vomiting unless specifically told to by emergency services\n• Stay with the person and keep them awake if possible\n• Take the medication bottle/packaging to the hospital\n\nAct now — every minute counts.",
+    "keywords": ["overdose", "too many pills", "took too much", "poisoning", "accidental ingestion"]
+  }
+}
