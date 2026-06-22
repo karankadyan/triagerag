@@ -276,7 +276,7 @@ async def delete_document(document_id: str):
         sys.path.insert(0, api_path)
 
     from database import AsyncSessionLocal
-    from models.document import Document
+    from models.document import Document, DocumentStatus
     from models.chunk import Chunk
 
     try:
@@ -295,6 +295,18 @@ async def delete_document(document_id: str):
 
         if not doc:
             raise HTTPException(status_code=404, detail="Document not found")
+
+        # Week 10 (Issue 10): Guard against deleting while Celery is processing.
+        # A race between DELETE and an in-flight Celery task can leave orphaned
+        # chunks in the vector store (task writes after the document row is gone).
+        if doc.status == DocumentStatus.PROCESSING:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Cannot delete '{doc.filename}' while it is being processed. "
+                    "Wait for status to become 'indexed' or 'failed', then retry."
+                ),
+            )
 
         # Count chunks before deletion
         from sqlalchemy import func, select as sa_select

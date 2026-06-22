@@ -5,6 +5,7 @@ Week 1: health check + CORS + basic app structure
 Week 2: tenant middleware + /api/v1/debug/tenant route + ORM model loading
 Week 4: ingest router (upload, status, similarity search)
 Week 5: documents router (upload/list/status/delete) + chat router (RAG Q&A)
+Week 10: admin routers — settings, audit-logs, review-queue
 """
 import time
 import uuid
@@ -54,12 +55,19 @@ app = FastAPI(
 )
 
 # ── Routers ───────────────────────────────────────────────────────────────────
-from routers.ingest import router as ingest_router      # noqa: E402
-from routers.documents import router as documents_router  # noqa: E402
-from routers.chat import router as chat_router           # noqa: E402
+from routers.ingest import router as ingest_router          # noqa: E402
+from routers.documents import router as documents_router    # noqa: E402
+from routers.chat import router as chat_router              # noqa: E402
+# Week 10: admin API routers
+from routers.settings import router as settings_router      # noqa: E402
+from routers.audit_logs import router as audit_logs_router  # noqa: E402
+from routers.review_queue import router as review_queue_router  # noqa: E402
 app.include_router(ingest_router)
 app.include_router(documents_router)
 app.include_router(chat_router)
+app.include_router(settings_router)
+app.include_router(audit_logs_router)
+app.include_router(review_queue_router)
 
 # ── Middleware ────────────────────────────────────────────────────────────────
 # Order matters: TenantMiddleware runs first, then CORS

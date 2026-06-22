@@ -39,6 +39,14 @@ from rag.retriever import RetrievedChunk
 
 RRF_K = 60  # Standard RRF constant (Cormack et al., 2009)
 
+# Week 10 (Issue 13): Trust-level score multipliers.
+# Applied POST-fusion so they re-rank without distorting individual RRF contributions.
+# Values are intentionally modest — trust_level is a tiebreaker, not a trump card.
+TRUST_MULTIPLIERS: dict[str, float] = {
+    "primary": 1.3,        # Doctor-designated primary references
+    "standard": 1.0,       # Default — no change
+    "supplementary": 0.8,  # Background reading, lower authority
+}
 
 @dataclass
 class FusedResult:
@@ -122,15 +130,24 @@ def reciprocal_rank_fusion(
         if cid not in all_chunks:
             all_chunks[cid] = chunk
 
-    # ── Sort by RRF score ─────────────────────────────────────────────────────
-    sorted_ids = sorted(scores.keys(), key=lambda cid: scores[cid], reverse=True)
+    # ── Sort by RRF score, with trust-level multiplier (Issue 13) ─────────────
+    # Multiply each chunk's accumulated RRF score by its trust_level multiplier.
+    # This re-ranks so that primary-source chunks surface above supplementary ones
+    # when their base RRF scores are close.
+    def effective_score(cid: str) -> float:
+        base_score = scores[cid]
+        trust = all_chunks[cid].trust_level or "standard"
+        multiplier = TRUST_MULTIPLIERS.get(trust, 1.0)
+        return base_score * multiplier
+
+    sorted_ids = sorted(scores.keys(), key=effective_score, reverse=True)
 
     fused = []
     for cid in sorted_ids[:top_k]:
         chunk = all_chunks[cid]
         fused.append(FusedResult(
             chunk=chunk,
-            rrf_score=scores[cid],
+            rrf_score=effective_score(cid),   # Store boosted score for transparency
             vector_rank=vector_rank_map.get(cid),
             bm25_rank=bm25_rank_map.get(cid),
             vector_similarity=vector_sim_map.get(cid),
