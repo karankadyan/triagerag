@@ -52,10 +52,17 @@ class ChatResponse(BaseModel):
     chunks_retrieved: int
     had_context: bool
     doctor_id: str
-    # Week 7: agent metadata
+    # Week 7+: agent metadata
     grader_decision: str = "pending"
     grader_reasoning: str = ""
+    retry_count: int = 0
     node_timings: dict = {}
+    # Week 8: confidence + review queue
+    confidence_score: float = 0.0
+    confidence_level: str = "unknown"   # "high" | "medium" | "low" (patient-facing)
+    flagged_for_review: bool = False
+    review_queue_id: Optional[str] = None
+    trace_id: str = ""
 
 
 # ── Endpoint ──────────────────────────────────────────────────────────────────
@@ -105,6 +112,7 @@ async def chat(doctor_id: str, body: ChatRequest):
             doctor_id=DEV_DOCTOR_ID,
             top_k=body.top_k,
             document_ids=body.document_ids,
+            max_retries=2,   # Week 10: read from doctor.max_retries
             trace=True,
         )
     except Exception as e:
@@ -112,6 +120,15 @@ async def chat(doctor_id: str, body: ChatRequest):
         raise HTTPException(status_code=503, detail=f"Agent error: {e}")
 
     total_latency = int((time.monotonic() - t0) * 1000)
+
+    # ── Confidence level (patient-facing qualitative label) ────────────────────
+    conf = final_state.get("confidence_score", 0.0)
+    if conf >= 0.7:
+        confidence_level = "high"
+    elif conf >= 0.4:
+        confidence_level = "medium"
+    else:
+        confidence_level = "low"
 
     # ── Build API response from final state ────────────────────────────────────
     sources = [
@@ -137,7 +154,13 @@ async def chat(doctor_id: str, body: ChatRequest):
         doctor_id=DEV_DOCTOR_ID,
         grader_decision=final_state.get("grader_decision", "pending"),
         grader_reasoning=final_state.get("grader_reasoning", ""),
+        retry_count=final_state.get("retry_count", 0),
         node_timings=final_state.get("node_timings", {}),
+        confidence_score=conf,
+        confidence_level=confidence_level,
+        flagged_for_review=final_state.get("flagged_for_review", False),
+        review_queue_id=final_state.get("review_queue_id"),
+        trace_id=final_state.get("trace_id", ""),
     )
 
 

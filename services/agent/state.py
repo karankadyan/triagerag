@@ -17,12 +17,13 @@ State flow:
     ↓ (retrieved_chunks populated)
   grader_node
     ↓ (grader_decision: "relevant" | "not_relevant")
-    ├─ "relevant" → generator_node → END
-    └─ "not_relevant" → END (Week 8: → query_rewriter_node → retriever_node)
+    ├─ "relevant"     → output_validator_node → generator_node → END
+    └─ "not_relevant" → (retry_count < max_retries) → query_rewriter_node → retriever_node
+                      → (retry_count >= max_retries) → fallback_node → END
 
 Week 7: sequential blueprint
-Week 8: adds retry_count loop and query_rewriter_node
-Week 9: adds safety_node and output_validator_node
+Week 8: adds retry_count loop, query_rewriter_node, output_validator_node
+Week 9: adds safety_node and input_sanitizer_node
 """
 from __future__ import annotations
 
@@ -58,15 +59,22 @@ class AgentState(TypedDict):
     had_context: bool                   # Whether retrieval found useful context
     sources: list[dict]                 # Chunks used in generation (for citations)
 
-    # ── Control flow (Week 8: retry loop) ─────────────────────────────────
-    retry_count: int                    # Number of query rewrites attempted
-    rewritten_query: Optional[str]      # Query after rewriting (if attempted)
+    # ── Output Validator output (Week 8) ──────────────────────────────────
+    confidence_score: float                 # 0.0–1.0 derived from chunk similarity scores
+    flagged_for_review: bool                # True if written to review_queue
+    review_queue_id: Optional[str]          # UUID of review_queue row (if flagged)
+
+    # ── Control flow (retry loop) ─────────────────────────────────────────
+    retry_count: int                        # Number of query rewrites attempted
+    max_retries: int                        # Max rewrites before giving up (from doctor settings)
+    rewritten_query: Optional[str]          # Latest rewritten query (used by retriever)
+    rewrite_history: list[str]              # All rewritten queries (for review_queue storage)
 
     # ── Metadata ───────────────────────────────────────────────────────────
-    model: str                          # LLM model used for generation
-    node_timings: dict[str, int]        # {node_name: latency_ms}
-    graph_version: str                  # "week7" | "week8" | etc.
-    trace_id: str                       # Shared ID: logs + audit_log + LangSmith (Issue 21)
+    model: str                              # LLM model used for generation
+    node_timings: dict[str, int]            # {node_name: latency_ms}
+    graph_version: str                      # "week7" | "week8" | etc.
+    trace_id: str                           # Shared ID: logs + audit_log + LangSmith (Issue 21)
 
 
 def initial_state(
@@ -75,6 +83,7 @@ def initial_state(
     top_k: int = 5,
     document_ids: Optional[list[str]] = None,
     trace_id: Optional[str] = None,
+    max_retries: int = 2,
 ) -> AgentState:
     """Build a fresh state dict to start a graph run."""
     return AgentState(
@@ -93,9 +102,15 @@ def initial_state(
         answer="",
         had_context=False,
         sources=[],
+        # Output validation (Week 8)
+        confidence_score=0.0,
+        flagged_for_review=False,
+        review_queue_id=None,
         # Control flow
         retry_count=0,
+        max_retries=max_retries,
         rewritten_query=None,
+        rewrite_history=[],
         # Metadata
         model="",
         node_timings={},

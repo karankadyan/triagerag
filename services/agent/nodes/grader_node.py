@@ -180,18 +180,28 @@ def route_after_grader(state: dict) -> str:
     Conditional edge function used in graph.py.
     Returns the name of the next node based on grader_decision.
 
-    Week 7: relevant → generator, not_relevant → END
-    Week 8: not_relevant → query_rewriter (if retry_count < MAX_RETRIES)
+    Week 7: relevant → generator, not_relevant → END (via fallback_node)
+    Week 8: not_relevant → query_rewriter (if retry_count < max_retries)
+            not_relevant → fallback_node  (if retries exhausted)
     """
     decision = state.get("grader_decision", "not_relevant")
 
     if decision == "relevant":
         return "generator_node"
 
-    # Week 8 hook: if we add a rewriter, uncomment:
-    # MAX_RETRIES = 3
-    # retry_count = state.get("retry_count", 0)
-    # if retry_count < MAX_RETRIES:
-    #     return "query_rewriter_node"
+    # Not relevant — check if we have retries left
+    retry_count = state.get("retry_count", 0)
+    max_retries = state.get("max_retries", 2)
 
+    if retry_count < max_retries:
+        logger.info(
+            "[grader_node] routing to rewriter (retry %d/%d)",
+            retry_count + 1, max_retries,
+        )
+        return "query_rewriter_node"
+
+    logger.info(
+        "[grader_node] retries exhausted (%d/%d) → fallback",
+        retry_count, max_retries,
+    )
     return "__end__"
