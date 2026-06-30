@@ -24,13 +24,26 @@ class Settings(BaseSettings):
     postgres_host: str = "localhost"
     postgres_port: int = 5432
     postgres_db: str = "medical_rag"
-    postgres_user: str = "medical_rag_user"
-    postgres_password: str = "dev_password_change_in_prod"
+    postgres_user: str = "karankadyan"  # admin/migration user (superuser)
+    postgres_password: str = ""
+    # App user: non-superuser so Postgres RLS policies are enforced (Week 13)
+    postgres_app_user: str = "medical_app_user"
+    postgres_app_password: str = "medical_app_dev_password_2024"
 
     @property
     def database_url(self) -> str:
+        """Admin URL (superuser) — used by Alembic migrations and management scripts."""
+        pw = f":{self.postgres_password}" if self.postgres_password else ""
         return (
-            f"postgresql+asyncpg://{self.postgres_user}:{self.postgres_password}"
+            f"postgresql+asyncpg://{self.postgres_user}{pw}"
+            f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
+        )
+
+    @property
+    def app_database_url(self) -> str:
+        """Application URL (non-superuser) — RLS is enforced on this connection."""
+        return (
+            f"postgresql+asyncpg://{self.postgres_app_user}:{self.postgres_app_password}"
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
         )
 
@@ -71,6 +84,12 @@ class Settings(BaseSettings):
     # ── Rate Limiting ─────────────────────────────────────────────────────────
     rate_limit_per_minute: int = 20
     token_budget_max: int = 8000
+
+    # ── Auth / Security ────────────────────────────────────────────────────────
+    # CHANGE in production — used to sign doctor JWT tokens
+    jwt_secret: str = "dev-jwt-secret-change-in-prod-790db64592a506950c64f976376f3aeb"
+    # CHANGE in production — used to sign anonymous session_id cookies
+    anon_session_secret: str = "dev-anon-secret-change-in-prod-0c64f976376f3aeb2b16"
 
     # ── CORS ──────────────────────────────────────────────────────────────────
     cors_origins: list[str] = ["http://localhost:3001", "http://localhost:3002"]

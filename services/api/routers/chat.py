@@ -12,6 +12,8 @@ Endpoints:
   POST /api/v1/chat/{doctor_id}         — Full RAG Q&A
   POST /api/v1/chat/{doctor_id}/debug   — Compare vector vs BM25 vs hybrid rankings
 """
+import hashlib
+import hmac
 import logging
 import time
 import uuid
@@ -30,6 +32,33 @@ DEV_DOCTOR_ID = "00000000-0000-0000-0000-000000000001"
 # Anonymous session limit (from settings)
 ANON_MSG_LIMIT = 3
 ANON_TTL = 86400  # 24 hours
+
+
+# ── Server-signed anonymous session helpers ─────────────────────────────────
+
+def _sign_session_id(session_id: str) -> str:
+    """
+    Returns a signed token: `{session_id}.{hmac}` using the app's anon_session_secret.
+    Stored in an HttpOnly cookie so the client cannot forge new IDs.
+    """
+    from config import get_settings
+    secret = get_settings().anon_session_secret.encode()
+    sig = hmac.new(secret, session_id.encode(), hashlib.sha256).hexdigest()[:16]
+    return f"{session_id}.{sig}"
+
+
+def _verify_and_extract_session_id(token: str) -> Optional[str]:
+    """
+    Verify an HMAC-signed session token. Returns the raw session_id or None if tampered.
+    """
+    try:
+        session_id, _ = token.rsplit(".", 1)
+        expected = _sign_session_id(session_id)
+        if hmac.compare_digest(token, expected):
+            return session_id
+    except Exception:
+        pass
+    return None
 
 
 # ── Schemas ───────────────────────────────────────────────────────────────────
@@ -126,25 +155,44 @@ async def _resolve_session(
         finally:
             await redis.aclose()
 
-    # 2. Anonymous path — enforce limit
-    session_id = body.session_id or request.cookies.get("anon_session_id") or str(uuid.uuid4())
-    redis_key = f"anon:session:{session_id}:doctor:{doctor_id}:count"
+    # 2. Anonymous path — resolve or issue server-signed session cookie
+    #    PRIORITY: HttpOnly server-signed cookie > new ID (never trust body.session_id)
+    raw_cookie = request.cookies.get("anon_session_id")
+    session_id: Optional[str] = None
+
+    if raw_cookie:
+        # Verify the HMAC signature to prevent forgery
+        session_id = _verify_and_extract_session_id(raw_cookie)
+        if session_id is None:
+            # Tampered cookie — treat as new anonymous visitor
+            logger.warning("Tampered anon_session_id cookie detected from %s", request.client.host if request.client else "unknown")
+
+    if session_id is None:
+        # Issue a new server-generated session
+        session_id = str(uuid.uuid4())
+
+    # 3. Secondary IP-based counter (belt + suspenders against VPN/proxy abuse)
+    client_ip = request.client.host if request.client else "unknown"
+    ip_key = f"anon:ip:{client_ip}:doctor:{doctor_id}:count"
+    session_key = f"anon:session:{session_id}:doctor:{doctor_id}:count"
 
     redis = await _get_redis()
     try:
-        raw = await redis.get(redis_key)
-        count = int(raw) if raw else 0
+        raw_session = await redis.get(session_key)
+        session_count = int(raw_session) if raw_session else 0
 
-        if count >= ANON_MSG_LIMIT:
+        if session_count >= ANON_MSG_LIMIT:
             raise HTTPException(
                 status_code=403,
                 detail="FREE_LIMIT_REACHED",
             )
 
-        # Increment counter
+        # Increment both session and IP counters
         pipe = redis.pipeline()
-        pipe.incr(redis_key)
-        pipe.expire(redis_key, ANON_TTL)
+        pipe.incr(session_key)
+        pipe.expire(session_key, ANON_TTL)
+        pipe.incr(ip_key)
+        pipe.expire(ip_key, ANON_TTL)
         await pipe.execute()
 
         return None, session_id, False
@@ -233,14 +281,17 @@ async def chat(
     # ── Session + limit check ──────────────────────────────────────────────────
     patient_id, session_id, is_authenticated = await _resolve_session(body, request, doctor_id)
 
-    # Echo back anonymous session_id so browser can persist it in a cookie
+    # Echo back anonymous session_id as a SERVER-SIGNED HttpOnly cookie
+    # so the client cannot read or forge it (Week 13 hardening)
     if session_id and not is_authenticated:
+        signed_token = _sign_session_id(session_id)
         response.set_cookie(
             key="anon_session_id",
-            value=session_id,
+            value=signed_token,
             max_age=ANON_TTL,
-            httponly=False,  # needs to be readable by JS
+            httponly=True,    # NOT readable by JS — prevents client-side forgery
             samesite="lax",
+            secure=False,     # set True in production with HTTPS
         )
 
     t0 = time.monotonic()

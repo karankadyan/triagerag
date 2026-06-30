@@ -8,7 +8,11 @@ const DEV_DOCTOR_ID = '00000000-0000-0000-0000-000000000001';
 
 async function fetchJSON<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...init?.headers },
+    headers: { 
+      'Content-Type': 'application/json', 
+      'X-Doctor-ID': DEV_DOCTOR_ID,
+      ...init?.headers 
+    },
     ...init,
   });
   if (!res.ok) {
@@ -128,7 +132,11 @@ export const uploadDocument = async (file: File, meta: {
   if (meta.doc_type) form.append('doc_type', meta.doc_type);
   if (meta.specialty) form.append('specialty', meta.specialty);
   form.append('trust_level', meta.trust_level ?? 'standard');
-  const res = await fetch(`${BASE}/documents/upload`, { method: 'POST', body: form });
+  const res = await fetch(`${BASE}/documents/upload`, { 
+    method: 'POST', 
+    headers: { 'X-Doctor-ID': DEV_DOCTOR_ID },
+    body: form 
+  });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(err.detail ?? `HTTP ${res.status}`);

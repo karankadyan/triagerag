@@ -1,22 +1,20 @@
 """
-Tenant Guard Middleware — Week 2 (Development Edition)
-======================================================
-Extracts the active doctor_id from the request and stores it on request.state.
+Tenant Guard Middleware — Week 13 (Production Edition)
+=======================================================
+Resolves the active doctor_id on every request and enforces tenant isolation.
 
-In DEVELOPMENT (Weeks 1–12):
-  Reads doctor_id from the `X-Doctor-ID` HTTP header.
-  This allows testing multi-tenancy without a real login system.
-  The dev seeded doctor ID is: 00000000-0000-0000-0000-000000000001
+Auth resolution priority (first match wins):
+  1. Authorization: Bearer <access_token>  — doctor JWT (Week 13+)
+  2. X-Doctor-ID header                    — dev bypass (kept for dev convenience,
+                                             remove before public launch)
 
-In PRODUCTION (Week 13+):
-  This middleware will be upgraded to validate the JWT access token and
-  extract doctor_id from the JWT payload. The header bypass will be removed.
+The middleware does NOT raise errors — individual route dependencies (require_doctor,
+require_superadmin) handle access control so that public routes remain accessible.
 
-Usage in route handlers:
-  doctor_id = request.state.doctor_id  # type: uuid.UUID | None
-
-Routes that REQUIRE a doctor context should use the `require_doctor` dependency:
-  from middleware.tenant_guard import require_doctor
+Week 13 additions:
+  - JWT verification via decode_doctor_token
+  - is_superadmin flag propagated to request.state
+  - require_superadmin dependency
 """
 import uuid
 import logging
@@ -26,22 +24,19 @@ from fastapi import Depends, HTTPException, Request, status
 
 logger = logging.getLogger(__name__)
 
-# ── Dev Doctor ID — used when running the verification script ─────────────────
+# ── Dev Doctor ID ─────────────────────────────────────────────────────────────
 DEV_DOCTOR_ID = "00000000-0000-0000-0000-000000000001"
 
 # ── Routes that skip tenant resolution ───────────────────────────────────────
-# Health checks and the root endpoint don't need a doctor context
 SKIP_PATHS = {"/", "/health", "/health/db", "/docs", "/redoc", "/openapi.json"}
 
 
 class TenantMiddleware:
     """
     ASGI middleware that resolves the active doctor_id on every request.
-    Stores result on request.state.doctor_id (None if not provided).
+    Stores result on request.state.doctor_id and request.state.is_superadmin.
 
-    Does NOT raise an error if the header is missing — that's left to individual
-    route dependencies so that public routes (health checks, patient chat) can
-    handle missing tenant context gracefully.
+    Does NOT raise errors — leave that to individual dependencies.
     """
 
     def __init__(self, app):
@@ -50,67 +45,106 @@ class TenantMiddleware:
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
             request = Request(scope, receive)
-            doctor_id = self._resolve_doctor_id(request)
+            doctor_id, is_superadmin = self._resolve_doctor(request)
             scope.setdefault("state", {})["doctor_id"] = doctor_id
+            scope.setdefault("state", {})["is_superadmin"] = is_superadmin
 
             if doctor_id:
-                logger.debug("Tenant resolved: doctor_id=%s", doctor_id)
+                logger.debug(
+                    "Tenant resolved: doctor_id=%s is_superadmin=%s",
+                    doctor_id, is_superadmin,
+                )
 
         await self.app(scope, receive, send)
 
-    def _resolve_doctor_id(self, request: Request) -> Optional[uuid.UUID]:
+    def _resolve_doctor(self, request: Request) -> tuple[Optional[uuid.UUID], bool]:
         """
-        Priority order:
-        1. X-Doctor-ID header  (dev bypass — removed in Week 13)
-        2. JWT token           (will be implemented in Week 13)
-        """
-        # Skip resolution for system paths
-        if request.url.path in SKIP_PATHS:
-            return None
+        Returns (doctor_id | None, is_superadmin).
 
+        Priority:
+        1. Bearer JWT token (production auth)
+        2. X-Doctor-ID header (dev convenience)
+        """
+        if request.url.path in SKIP_PATHS:
+            return None, False
+
+        # ── 1. JWT Bearer token ────────────────────────────────────────────────
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            raw_token = auth_header[7:]
+            try:
+                from utils.jwt_utils import decode_doctor_token
+                payload = decode_doctor_token(raw_token)
+                if payload is not None:
+                    return payload.doctor_id, payload.is_superadmin
+            except Exception as e:
+                logger.warning("JWT decode error: %s", e)
+
+        # ── 2. X-Doctor-ID header (dev bypass) ────────────────────────────────
         raw = request.headers.get("X-Doctor-ID")
         if raw:
             try:
-                return uuid.UUID(raw)
+                return uuid.UUID(raw), False
             except ValueError:
-                logger.warning("Invalid X-Doctor-ID header value: %s", raw)
-                return None
+                logger.warning("Invalid X-Doctor-ID header: %s", raw)
 
-        return None
+        return None, False
 
 
 # ── FastAPI Dependencies ───────────────────────────────────────────────────────
 
 def get_doctor_id(request: Request) -> Optional[uuid.UUID]:
-    """
-    Returns the resolved doctor_id from request state, or None.
-    Use this dependency on routes where tenant context is optional.
-    """
+    """Returns doctor_id from request state, or None (optional tenant)."""
     return getattr(request.state, "doctor_id", None)
+
+
+def get_is_superadmin(request: Request) -> bool:
+    """Returns is_superadmin flag from request state."""
+    return getattr(request.state, "is_superadmin", False)
 
 
 def require_doctor(request: Request) -> uuid.UUID:
     """
-    FastAPI dependency that enforces a valid doctor_id is present.
-    Raises HTTP 400 if X-Doctor-ID header is missing or invalid.
-
-    Usage:
-        @router.get("/documents")
-        async def list_docs(doctor_id: uuid.UUID = Depends(require_doctor)):
-            ...
+    FastAPI dependency: enforces a valid doctor_id.
+    Raises HTTP 401 if no valid token is present.
     """
     doctor_id: Optional[uuid.UUID] = getattr(request.state, "doctor_id", None)
 
     if doctor_id is None:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=status.HTTP_401_UNAUTHORIZED,
             detail={
-                "error": "MISSING_TENANT_CONTEXT",
+                "error": "UNAUTHORIZED",
                 "message": (
-                    "No doctor context found. "
-                    "In development, pass the X-Doctor-ID header. "
-                    f"Dev doctor ID: {DEV_DOCTOR_ID}"
+                    "Doctor authentication required. "
+                    "Include a valid Bearer token (from POST /api/v1/auth/doctor/login) "
+                    "or X-Doctor-ID header in development."
                 ),
             },
+            headers={"WWW-Authenticate": "Bearer"},
         )
+    return doctor_id
+
+
+def require_superadmin(request: Request) -> uuid.UUID:
+    """
+    FastAPI dependency: enforces super-admin privileges.
+    Raises HTTP 403 if the caller is not a super-admin.
+    """
+    doctor_id: Optional[uuid.UUID] = getattr(request.state, "doctor_id", None)
+    is_superadmin: bool = getattr(request.state, "is_superadmin", False)
+
+    if doctor_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"error": "UNAUTHORIZED", "message": "Authentication required."},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if not is_superadmin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": "FORBIDDEN", "message": "Super-admin access required."},
+        )
+
     return doctor_id

@@ -1,0 +1,163 @@
+# Medical RAG Platform — Quick Start & Run Guide
+
+This guide contains all the commands necessary to run and test the complete Medical RAG Platform locally on macOS (development environment).
+
+---
+
+## 1. Start Database and Cache (Homebrew)
+
+If not using Docker, start PostgreSQL 16 and Redis directly via Homebrew services:
+
+```bash
+# Start Postgres and Redis
+brew services start postgresql@16
+brew services start redis
+
+# (If needed) Restart services
+brew services restart postgresql@16
+brew services restart redis
+```
+
+---
+
+## 2. Compile and Enable pgvector Extension
+
+Ensure the pgvector extension is compiled from source and enabled in the database:
+
+```bash
+# 1. Clone pgvector source code (inside scratch space or temp directory)
+git clone --branch v0.8.3 https://github.com/pgvector/pgvector.git scratch/pgvector
+
+# 2. Compile and install for PostgreSQL 16
+cd scratch/pgvector
+export PG_CONFIG=/opt/homebrew/opt/postgresql@16/bin/pg_config
+make
+make install
+cd ../..
+
+# 3. Enable vector extension in database
+psql -d medical_rag -c "CREATE EXTENSION IF NOT EXISTS vector;"
+```
+
+---
+
+## 3. Seed Database & Apply Migrations
+
+Create the database schema and seed the default dev doctor:
+
+```bash
+# Seed initial schema and default doctor
+psql -d medical_rag -f infra/db/init.sql
+
+# Apply Alembic migrations
+cd services/api
+.venv/bin/alembic upgrade head
+cd ../..
+```
+
+---
+
+## 4. Run Backend & Background Services
+
+Run the FastAPI backend server and Celery background workers:
+
+```bash
+# Start FastAPI backend (Port 8000)
+cd services/api
+.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000
+
+# Start Celery worker (in a separate terminal)
+cd services/api
+.venv/bin/celery -A celery_app worker --loglevel=info
+```
+
+---
+
+## 5. Run Frontends & Widget Preview
+
+Start the Next.js portals and the Vite widget server:
+
+```bash
+# Start Admin Portal (Port 3001)
+cd apps/admin
+npm run dev
+
+# Start Patient Chat Portal (Port 3002)
+cd apps/patient
+npm run dev
+
+# Start Embeddable Widget Preview (Port 5173)
+cd apps/widget
+npm run dev
+```
+
+---
+
+
+## 6. Accessing the Applications
+
+| Component | URL | Dev / Testing Note |
+|---|---|---|
+| **FastAPI Swagger Docs** | http://localhost:8000/docs | Full API specification and interactive playground |
+| **Admin Dashboard** | http://localhost:3001 | Pre-configured with developer doctor session bypass |
+| **Patient Chat Portal** | http://localhost:3002 | Access chat. Will prompt for login after 3 messages |
+| **Widget Playground** | http://localhost:5173 | Tests embedding floating bubble on arbitrary sites |
+| **Local Ollama API** | http://localhost:11434 | Check model availability (must run in background) |
+
+---
+
+## 7. Week 13 — Multi-Tenancy & Security Commands
+
+### Run Tenant Isolation Penetration Tests
+```bash
+cd services/api
+.venv/bin/pytest tests/test_tenant_isolation.py -v
+# Expected: 6 passed — document isolation, audit log isolation, fail-closed,
+#           superadmin bypass, own-data access, HMAC cookie signing
+```
+
+### Doctor JWT Auth (replaces X-Doctor-ID header)
+```bash
+# Login and get access token (dev account password: devpassword)
+curl -s -X POST http://localhost:8000/api/v1/auth/doctor/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"dev@doctor.local","password":"devpassword"}' | python3 -m json.tool
+
+# Use the access_token in subsequent requests:
+curl -H "Authorization: Bearer <access_token>" \
+  http://localhost:8000/api/v1/auth/doctor/me
+```
+
+### Super-Admin API (requires is_superadmin=true JWT)
+```bash
+# First get a superadmin token (requires a superadmin account)
+# Then list all doctors:
+curl -H "Authorization: Bearer <admin_token>" \
+  http://localhost:8000/api/v1/admin/doctors
+
+# Platform-wide stats:
+curl -H "Authorization: Bearer <admin_token>" \
+  http://localhost:8000/api/v1/admin/stats
+
+# Suspend a doctor:
+curl -X PUT -H "Authorization: Bearer <admin_token>" \
+  http://localhost:8000/api/v1/admin/doctors/<doctor_id>/suspend
+```
+
+### Verify RLS is Active in Postgres
+```bash
+# Check RLS is enabled on tables
+psql -d medical_rag -c "SELECT tablename, rowsecurity, relforcerowsecurity FROM pg_tables JOIN pg_class ON pg_tables.tablename = pg_class.relname::text WHERE tablename IN ('documents', 'chunks', 'audit_logs', 'review_queue');"
+
+# Check policies exist
+psql -d medical_rag -c "SELECT tablename, policyname, cmd, qual FROM pg_policies WHERE tablename IN ('documents', 'chunks');"
+
+# Verify app user is non-superuser (RLS applies)
+psql -d medical_rag -c "SELECT usename, usesuper FROM pg_user WHERE usename='medical_app_user';"
+```
+
+### Rollback RLS Migration (if needed)
+```bash
+cd services/api
+.venv/bin/alembic downgrade 7a1f3e2b9c40
+```

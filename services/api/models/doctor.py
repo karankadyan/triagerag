@@ -42,6 +42,8 @@ class Doctor(Base):
 
     # ── Status & feature flags ────────────────────────────────────────────────
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_suspended: Mapped[bool] = mapped_column(Boolean, default=False)   # Week 13
+    is_superadmin: Mapped[bool] = mapped_column(Boolean, default=False)  # Week 13
     features: Mapped[dict] = mapped_column(JSON, default=dict)
 
     # ── Timestamps ────────────────────────────────────────────────────────────
