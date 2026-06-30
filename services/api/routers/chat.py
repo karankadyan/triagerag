@@ -1,10 +1,12 @@
 """
-Chat Router — RAG Q&A endpoint (Week 5 base, Week 6 upgraded to hybrid retrieval).
+Chat Router — RAG Q&A endpoint.
 
 Week 5: simple vector-only retrieve → answer
-Week 6: hybrid (vector + BM25 + RRF) retrieval for higher accuracy
+Week 6: hybrid (vector + BM25 + RRF) retrieval
 Week 7: replaced by LangGraph agent with self-correction
-Week 8: adds review queue routing for low-confidence answers
+Week 8: review queue routing for low-confidence answers
+Week 9: safety + PII masking nodes
+Week 12: anonymous session limits (Redis) + AuditLog DB writes + patient auth
 
 Endpoints:
   POST /api/v1/chat/{doctor_id}         — Full RAG Q&A
@@ -15,7 +17,8 @@ import time
 import uuid
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+import redis.asyncio as aioredis
+from fastapi import APIRouter, Cookie, HTTPException, Request, Response
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
@@ -24,6 +27,10 @@ router = APIRouter(prefix="/api/v1/chat", tags=["Chat"])
 
 DEV_DOCTOR_ID = "00000000-0000-0000-0000-000000000001"
 
+# Anonymous session limit (from settings)
+ANON_MSG_LIMIT = 3
+ANON_TTL = 86400  # 24 hours
+
 
 # ── Schemas ───────────────────────────────────────────────────────────────────
 
@@ -31,7 +38,8 @@ class ChatRequest(BaseModel):
     query: str
     top_k: int = 5
     min_similarity: float = 0.3
-    document_ids: Optional[list[str]] = None  # Optional: limit search to specific docs
+    session_id: Optional[str] = None    # frontend-supplied anonymous session ID
+    document_ids: Optional[list[str]] = None
 
 
 class SourceChunk(BaseModel):
@@ -40,7 +48,7 @@ class SourceChunk(BaseModel):
     page_number: Optional[int]
     section_title: Optional[str]
     similarity: float
-    preview: str  # First 200 chars of content
+    preview: str
 
 
 class ChatResponse(BaseModel):
@@ -52,43 +60,159 @@ class ChatResponse(BaseModel):
     chunks_retrieved: int
     had_context: bool
     doctor_id: str
-    # Week 7+: agent metadata
+    # Agent metadata
     grader_decision: str = "pending"
     grader_reasoning: str = ""
     retry_count: int = 0
     node_timings: dict = {}
-    # Week 8: confidence + review queue
+    # Confidence + review queue
     confidence_score: float = 0.0
-    confidence_level: str = "unknown"   # "high" | "medium" | "low" (patient-facing)
+    confidence_level: str = "unknown"
     flagged_for_review: bool = False
     review_queue_id: Optional[str] = None
     trace_id: str = ""
-    # Week 9: safety + PII
+    # Safety + PII
     emergency_detected: bool = False
     emergency_type: str = ""
     pii_found: bool = False
+    # Session info
+    anonymous: bool = True
+    messages_remaining: Optional[int] = None   # None = unlimited (authenticated)
+
+
+# ── Redis helper ──────────────────────────────────────────────────────────────
+
+async def _get_redis() -> aioredis.Redis:
+    from config import get_settings
+    s = get_settings()
+    return await aioredis.from_url(s.redis_url, decode_responses=True)
+
+
+# ── Session resolution ────────────────────────────────────────────────────────
+
+async def _resolve_session(
+    body: ChatRequest,
+    request: Request,
+    doctor_id: str,
+) -> tuple[Optional[str], Optional[str], bool]:
+    """
+    Resolve the caller's identity.
+
+    Returns:
+        (patient_id_str | None, session_id | None, is_authenticated)
+
+    Side-effect: raises HTTPException(403) if anonymous limit exceeded.
+    """
+    import sys, os
+    api_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    if api_path not in sys.path:
+        sys.path.insert(0, api_path)
+
+    # 1. Check for patient session cookie
+    patient_session_cookie = request.cookies.get("patient_session")
+    auth_header = request.headers.get("Authorization", "")
+    session_token = None
+    if patient_session_cookie:
+        session_token = patient_session_cookie
+    elif auth_header.startswith("Bearer "):
+        session_token = auth_header[7:]
+
+    if session_token:
+        redis = await _get_redis()
+        try:
+            patient_id_str = await redis.get(f"session:{session_token}")
+            if patient_id_str:
+                return patient_id_str, None, True
+        finally:
+            await redis.aclose()
+
+    # 2. Anonymous path — enforce limit
+    session_id = body.session_id or request.cookies.get("anon_session_id") or str(uuid.uuid4())
+    redis_key = f"anon:session:{session_id}:doctor:{doctor_id}:count"
+
+    redis = await _get_redis()
+    try:
+        raw = await redis.get(redis_key)
+        count = int(raw) if raw else 0
+
+        if count >= ANON_MSG_LIMIT:
+            raise HTTPException(
+                status_code=403,
+                detail="FREE_LIMIT_REACHED",
+            )
+
+        # Increment counter
+        pipe = redis.pipeline()
+        pipe.incr(redis_key)
+        pipe.expire(redis_key, ANON_TTL)
+        await pipe.execute()
+
+        return None, session_id, False
+    finally:
+        await redis.aclose()
+
+
+# ── Audit log write ───────────────────────────────────────────────────────────
+
+async def _write_audit_log(
+    *,
+    doctor_id: str,
+    patient_id: Optional[str],
+    session_id: Optional[str],
+    raw_query: str,
+    final_state: dict,
+    latency_ms: int,
+):
+    """Persist a row to audit_logs after each chat response."""
+    import sys, os
+    api_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    if api_path not in sys.path:
+        sys.path.insert(0, api_path)
+
+    from database import AsyncSessionLocal
+    from models.audit_log import AuditLog
+
+    try:
+        async with AsyncSessionLocal() as session:
+            log = AuditLog(
+                doctor_id=uuid.UUID(doctor_id),
+                patient_id=uuid.UUID(patient_id) if patient_id else None,
+                session_id=session_id,
+                raw_query=raw_query,
+                rewritten_query=final_state.get("rewritten_query"),
+                answer=final_state.get("answer"),
+                confidence_score=final_state.get("confidence_score"),
+                was_flagged=final_state.get("flagged_for_review", False),
+                emergency_triggered=final_state.get("emergency_detected", False),
+                retry_count=final_state.get("retry_count", 0),
+                latency_ms=latency_ms,
+            )
+            session.add(log)
+            await session.commit()
+    except Exception as exc:
+        logger.warning("Failed to write audit log: %s", exc)
 
 
 # ── Endpoint ──────────────────────────────────────────────────────────────────
 
 @router.post("/{doctor_id}", response_model=ChatResponse)
-async def chat(doctor_id: str, body: ChatRequest):
+async def chat(
+    doctor_id: str,
+    body: ChatRequest,
+    request: Request,
+    response: Response,
+):
     """
     Ask a medical question and get a grounded answer from the doctor's knowledge base.
 
-    **Week 7 Agent Pipeline (LangGraph):**
-      START → retriever_node (hybrid search)
-            → grader_node (relevance check — short-circuits if irrelevant)
-            → generator_node (llama3.2:3b answer generation)
-            → END
+    **Week 12 additions:**
+    - Anonymous sessions: 3 free messages per device per doctor, tracked in Redis.
+      After the limit, returns HTTP 403 `FREE_LIMIT_REACHED`.
+    - Authenticated patients (via patient_session cookie) have unlimited messages.
+    - Every response is persisted to audit_logs in Postgres.
 
-    The response includes grader_decision and node_timings so you can see
-    exactly what the agent decided and how long each step took.
-
-    The doctor_id in the URL scopes the search to that doctor's documents only.
-    Week 13 adds JWT auth — for now the dev doctor ID is used.
-
-    **Typical latency:** 20–40s (retrieval + grading + generation in sequence)
+    **Agent Pipeline (Week 9 LangGraph):**
+      safety → sanitizer → retriever → grader → [rewriter↺ | validator → generator → disclaimer | fallback] → END
     """
     import os, sys
     api_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -106,9 +230,22 @@ async def chat(doctor_id: str, body: ChatRequest):
     except ValueError:
         raise HTTPException(status_code=422, detail="Invalid doctor_id format")
 
+    # ── Session + limit check ──────────────────────────────────────────────────
+    patient_id, session_id, is_authenticated = await _resolve_session(body, request, doctor_id)
+
+    # Echo back anonymous session_id so browser can persist it in a cookie
+    if session_id and not is_authenticated:
+        response.set_cookie(
+            key="anon_session_id",
+            value=session_id,
+            max_age=ANON_TTL,
+            httponly=False,  # needs to be readable by JS
+            samesite="lax",
+        )
+
     t0 = time.monotonic()
 
-    # ── Run the agent graph ────────────────────────────────────────────────────
+    # ── Run agent ─────────────────────────────────────────────────────────────
     try:
         from agent.graph import run_agent
         final_state = await run_agent(
@@ -116,7 +253,7 @@ async def chat(doctor_id: str, body: ChatRequest):
             doctor_id=DEV_DOCTOR_ID,
             top_k=body.top_k,
             document_ids=body.document_ids,
-            max_retries=2,   # Week 10: read from doctor.max_retries
+            max_retries=2,
             trace=True,
         )
     except Exception as e:
@@ -125,7 +262,7 @@ async def chat(doctor_id: str, body: ChatRequest):
 
     total_latency = int((time.monotonic() - t0) * 1000)
 
-    # ── Confidence level (patient-facing qualitative label) ────────────────────
+    # ── Confidence label ───────────────────────────────────────────────────────
     conf = final_state.get("confidence_score", 0.0)
     if conf >= 0.7:
         confidence_level = "high"
@@ -134,7 +271,30 @@ async def chat(doctor_id: str, body: ChatRequest):
     else:
         confidence_level = "low"
 
-    # ── Build API response from final state ────────────────────────────────────
+    # ── Persist audit log (fire-and-forget style — no await failure blocks response) ──
+    await _write_audit_log(
+        doctor_id=DEV_DOCTOR_ID,
+        patient_id=patient_id,
+        session_id=session_id,
+        raw_query=body.query,
+        final_state=final_state,
+        latency_ms=total_latency,
+    )
+
+    # ── Compute messages remaining for anonymous users ─────────────────────────
+    messages_remaining: Optional[int] = None
+    if not is_authenticated and session_id:
+        redis = await _get_redis()
+        try:
+            raw = await redis.get(f"anon:session:{session_id}:doctor:{doctor_id}:count")
+            used = int(raw) if raw else 1
+            messages_remaining = max(0, ANON_MSG_LIMIT - used)
+        except Exception:
+            pass
+        finally:
+            await redis.aclose()
+
+    # ── Build sources ──────────────────────────────────────────────────────────
     sources = [
         SourceChunk(
             chunk_id=s.get("chunk_id", ""),
@@ -168,10 +328,12 @@ async def chat(doctor_id: str, body: ChatRequest):
         emergency_detected=final_state.get("emergency_detected", False),
         emergency_type=final_state.get("emergency_type", ""),
         pii_found=final_state.get("pii_found", False),
+        anonymous=not is_authenticated,
+        messages_remaining=messages_remaining,
     )
 
 
-# ── Debug: side-by-side retrieval comparison ──────────────────────────────────
+# ── Debug endpoint ────────────────────────────────────────────────────────────
 
 class DebugRankEntry(BaseModel):
     rank: int
@@ -192,17 +354,7 @@ class DebugResponse(BaseModel):
 
 @router.post("/{doctor_id}/debug", response_model=DebugResponse, tags=["Debug"])
 async def chat_debug(doctor_id: str, body: ChatRequest):
-    """
-    Compare vector-only vs BM25-only vs hybrid RRF rankings for the same query.
-
-    Use this to understand retrieval quality and tune parameters.
-    No LLM generation is performed — purely retrieval comparison.
-
-    Example use case:
-      - Query: "lisinopril" → BM25 should rank exact mentions higher than vector
-      - Query: "what medications lower blood pressure?" → vector should rank semantically
-      - Hybrid should combine the best of both
-    """
+    """Compare vector-only vs BM25-only vs hybrid RRF rankings for the same query."""
     import os, sys
     api_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     services_path = os.path.abspath(os.path.join(api_path, ".."))
@@ -219,7 +371,6 @@ async def chat_debug(doctor_id: str, body: ChatRequest):
 
     settings = get_settings()
     retriever = HybridRetriever.from_settings(settings, db_session_factory=db_factory)
-
     debug_data = await retriever.retrieve_with_debug(
         query=body.query,
         doctor_id=DEV_DOCTOR_ID,

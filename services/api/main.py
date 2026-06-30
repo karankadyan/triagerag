@@ -6,6 +6,7 @@ Week 2: tenant middleware + /api/v1/debug/tenant route + ORM model loading
 Week 4: ingest router (upload, status, similarity search)
 Week 5: documents router (upload/list/status/delete) + chat router (RAG Q&A)
 Week 10: admin routers — settings, audit-logs, review-queue
+Week 12: patient auth router (magic-link) + CORS for patient portal (port 3002)
 """
 import time
 import uuid
@@ -62,12 +63,15 @@ from routers.chat import router as chat_router              # noqa: E402
 from routers.settings import router as settings_router      # noqa: E402
 from routers.audit_logs import router as audit_logs_router  # noqa: E402
 from routers.review_queue import router as review_queue_router  # noqa: E402
+# Week 12: patient auth
+from routers.auth import router as auth_router              # noqa: E402
 app.include_router(ingest_router)
 app.include_router(documents_router)
 app.include_router(chat_router)
 app.include_router(settings_router)
 app.include_router(audit_logs_router)
 app.include_router(review_queue_router)
+app.include_router(auth_router)
 
 # ── Middleware ────────────────────────────────────────────────────────────────
 # Order matters: TenantMiddleware runs first, then CORS

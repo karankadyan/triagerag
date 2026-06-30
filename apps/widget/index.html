@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Medical Chat Widget — Embed Demo</title>
+  <style>
+    body {
+      font-family: 'Georgia', serif;
+      max-width: 860px;
+      margin: 0 auto;
+      padding: 3rem 1.5rem;
+      background: #f9fafb;
+      color: #111827;
+      line-height: 1.7;
+    }
+    header { margin-bottom: 2rem; }
+    header h1 { font-size: 1.75rem; margin-bottom: 0.25rem; }
+    header p  { color: #6b7280; }
+    .article-body p { margin-bottom: 1rem; }
+    .code-block {
+      background: #1e293b;
+      color: #e2e8f0;
+      border-radius: 10px;
+      padding: 1.25rem 1.5rem;
+      font-family: 'Fira Code', monospace;
+      font-size: 0.875rem;
+      line-height: 1.6;
+      overflow-x: auto;
+      margin: 1.5rem 0;
+    }
+    .note {
+      background: #fffbeb;
+      border-left: 4px solid #f59e0b;
+      padding: 0.75rem 1rem;
+      border-radius: 0 8px 8px 0;
+      font-size: 0.875rem;
+      color: #78350f;
+      margin: 1.5rem 0;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Patient Education Hub</h1>
+    <p>Helping you understand your health — one question at a time.</p>
+  </header>
+
+  <div class="article-body">
+    <h2>Understanding Type 2 Diabetes</h2>
+    <p>
+      Type 2 diabetes is a chronic condition that affects the way the body metabolises sugar (glucose).
+      With Type 2 diabetes, your body either doesn't produce enough insulin or it resists insulin —
+      and this is something your doctor can help you manage effectively.
+    </p>
+    <p>
+      Managing Type 2 diabetes involves lifestyle changes, monitoring blood glucose levels, and in some
+      cases medication. It is crucial to work closely with your healthcare provider to develop a
+      personalised management plan.
+    </p>
+
+    <div class="note">
+      💬 <strong>Have a question?</strong> Click the orange chat button in the bottom-right corner to ask
+      the doctor's AI assistant directly. It answers from your doctor's own verified knowledge base.
+    </div>
+
+    <h2>How to Embed This Widget</h2>
+    <p>Add two lines to any HTML page:</p>
+    <div class="code-block">
+&lt;script src="http://localhost:5173/src/main.tsx" type="module"&gt;&lt;/script&gt;<br/>
+&lt;medical-chat<br/>
+&nbsp;&nbsp;doctor-id="00000000-0000-0000-0000-000000000001"<br/>
+&nbsp;&nbsp;api-base="http://localhost:8000"&gt;<br/>
+&lt;/medical-chat&gt;
+    </div>
+  </div>
+
+  <!-- The embeddable widget -->
+  <script type="module" src="/src/main.tsx"></script>
+  <medical-chat
+    doctor-id="00000000-0000-0000-0000-000000000001"
+    api-base="http://localhost:8000">
+  </medical-chat>
+</body>
+</html>
