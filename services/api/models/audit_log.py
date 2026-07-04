@@ -58,6 +58,12 @@ class AuditLog(Base):
     # ── Performance ───────────────────────────────────────────────────────────
     latency_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     token_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Week 14: SSE trace correlation ID
+    trace_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), nullable=True, index=True,
+        comment='Links SSE stream, structlog lines, and Celery tasks for this turn'
+    )
+
 
     created_at: Mapped[datetime] = mapped_column(server_default=func.now(), index=True)
 

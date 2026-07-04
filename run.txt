@@ -161,3 +161,47 @@ psql -d medical_rag -c "SELECT usename, usesuper FROM pg_user WHERE usename='med
 cd services/api
 .venv/bin/alembic downgrade 7a1f3e2b9c40
 ```
+
+---
+
+## 8. Week 14 — SSE Streaming Chat Commands
+
+### Test SSE Stream Endpoint via curl
+```bash
+# Start streaming a chat message (replace DOCTOR_ID with your actual doctor UUID)
+DOCTOR_ID="00000000-0000-0000-0000-000000000001"
+curl -N -s -X POST "http://localhost:8000/api/v1/chat/${DOCTOR_ID}/stream" \
+  -H "Content-Type: application/json" \
+  -d '{"query":"What are the side effects of lisinopril?","top_k":5}'
+
+# Expected output (one JSON line per SSE event):
+# data: {"type": "start", "trace_id": "...", "query": "..."}
+# data: {"type": "node", "node": "safety_node", "label": "Checking safety...", "seq": 1}
+# data: {"type": "node", "node": "retriever_node", "label": "Searching knowledge base...", "seq": 2}
+# data: {"type": "token", "token": "The "}
+# data: {"type": "token", "token": "main "}
+# ...
+# data: {"type": "done", "answer": "...", "confidence_level": "high", "sources": [...]}
+```
+
+### Verify trace_id saved in audit_logs
+```bash
+# After a streaming chat, check trace_id is saved
+psql -d medical_rag -c "SELECT id, raw_query, trace_id, latency_ms FROM audit_logs ORDER BY created_at DESC LIMIT 5;"
+```
+
+### Run patient portal in dev mode (with SSE streaming active)
+```bash
+cd apps/patient
+npm run dev
+# Open http://localhost:3002
+# Type a question → watch "Searching knowledge base..." label animate → tokens stream in
+```
+
+### Run widget in dev mode
+```bash
+cd apps/widget
+npm run dev
+# Open http://localhost:5173
+# Click orange FAB → type question → observe streaming tokens
+```

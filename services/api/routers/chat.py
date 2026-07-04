@@ -7,13 +7,17 @@ Week 7: replaced by LangGraph agent with self-correction
 Week 8: review queue routing for low-confidence answers
 Week 9: safety + PII masking nodes
 Week 12: anonymous session limits (Redis) + AuditLog DB writes + patient auth
+Week 13: RLS-enforced DB sessions, HMAC-signed anonymous cookies
+Week 14: SSE streaming endpoint — token-by-token streaming + node progress events
 
 Endpoints:
-  POST /api/v1/chat/{doctor_id}         — Full RAG Q&A
+  POST /api/v1/chat/{doctor_id}         — Full RAG Q&A (blocking, backwards-compatible)
+  POST /api/v1/chat/{doctor_id}/stream  — SSE streaming (Week 14)
   POST /api/v1/chat/{doctor_id}/debug   — Compare vector vs BM25 vs hybrid rankings
 """
 import hashlib
 import hmac
+import json
 import logging
 import time
 import uuid
@@ -22,6 +26,7 @@ from typing import Optional
 import redis.asyncio as aioredis
 from fastapi import APIRouter, Cookie, HTTPException, Request, Response
 from pydantic import BaseModel
+from sse_starlette.sse import EventSourceResponse
 
 logger = logging.getLogger(__name__)
 
@@ -384,7 +389,118 @@ async def chat(
     )
 
 
-# ── Debug endpoint ────────────────────────────────────────────────────────────
+# ── Week 14: SSE Streaming Endpoint ──────────────────────────────────────────
+
+@router.post("/{doctor_id}/stream", tags=["Chat"])
+async def chat_stream(doctor_id: str, body: ChatRequest, request: Request, response: Response):
+    """
+    SSE streaming endpoint — returns Server-Sent Events so the patient sees
+    node-level progress and token-by-token text streaming instead of a 30-90s spinner.
+
+    Event stream format:
+      data: {"type": "start",   "trace_id": "...", "query": "..."}
+      data: {"type": "node",    "node": "retriever_node", "label": "Searching...", "seq": 1}
+      data: {"type": "token",   "token": "The medication..."}
+      data: {"type": "done",    "answer": "...", "sources": [...], ...}
+      data: {"type": "error",   "message": "..."}
+
+    Kept alongside the original POST /{doctor_id} for backwards compatibility.
+    """
+    import os, sys
+    api_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    services_path = os.path.abspath(os.path.join(api_path, ".."))
+    for p in [api_path, services_path]:
+        if p not in sys.path:
+            sys.path.insert(0, p)
+
+    from config import get_settings
+    from database import get_db_with_tenant
+    from models.audit_log import AuditLog
+    from agent.graph import run_agent_stream
+
+    settings = get_settings()
+
+    # ── Resolve doctor_id (dev bypass) ────────────────────────────────────────
+    resolved_doctor_id = str(doctor_id) if doctor_id else DEV_DOCTOR_ID
+
+    if not body.query.strip():
+        raise HTTPException(status_code=422, detail="Query cannot be empty")
+
+    # ── Session + rate limit (reuse same logic as sync endpoint) ─────────────
+    patient_id, session_id, is_authenticated = await _resolve_session(
+        body=body, request=request, doctor_id=resolved_doctor_id,
+    )
+
+    if not is_authenticated:
+        redis = await _get_redis()
+        try:
+            count_key = f"anon:session:{session_id}:doctor:{resolved_doctor_id}:count"
+            used = await redis.incr(count_key)
+            if used == 1:
+                await redis.expire(count_key, ANON_TTL)
+            if used > ANON_MSG_LIMIT:
+                raise HTTPException(status_code=403, detail="FREE_LIMIT_REACHED")
+        finally:
+            await redis.aclose()
+
+    trace_id = str(uuid.uuid4())
+    start_ts = time.time()
+
+    async def _event_generator():
+        final_done_payload = None
+        streamed_answer = ""
+
+        async for raw_json in run_agent_stream(
+            query=body.query,
+            doctor_id=resolved_doctor_id,
+            top_k=body.top_k,
+            document_ids=body.document_ids,
+            trace_id=trace_id,
+        ):
+            # Forward every event to the SSE stream
+            yield {"data": raw_json}
+
+            # Accumulate token text + capture done payload for audit log
+            try:
+                payload = json.loads(raw_json)
+                if payload.get("type") == "token":
+                    streamed_answer += payload.get("token", "")
+                elif payload.get("type") == "done":
+                    final_done_payload = payload
+            except Exception:
+                pass
+
+        # ── Write audit_log AFTER streaming completes ─────────────────────────
+        try:
+            total_latency_ms = int((time.time() - start_ts) * 1000)
+            answer_to_log = (
+                final_done_payload.get("answer", streamed_answer)
+                if final_done_payload else streamed_answer
+            ) or "No answer generated."
+
+            doctor_uuid = uuid.UUID(resolved_doctor_id)
+            async with get_db_with_tenant(doctor_uuid) as db:
+                log = AuditLog(
+                    doctor_id=doctor_uuid,
+                    session_id=session_id,
+                    raw_query=body.query,
+                    rewritten_query=final_done_payload.get("grader_decision") if final_done_payload else None,
+                    answer=answer_to_log,
+                    confidence_score=final_done_payload.get("confidence_score") if final_done_payload else None,
+                    was_flagged=final_done_payload.get("flagged_for_review", False) if final_done_payload else False,
+                    emergency_triggered=final_done_payload.get("emergency_detected", False) if final_done_payload else False,
+                    retry_count=final_done_payload.get("retry_count", 0) if final_done_payload else 0,
+                    latency_ms=total_latency_ms,
+                    trace_id=uuid.UUID(trace_id),
+                )
+                db.add(log)
+        except Exception as exc:
+            logger.error("chat_stream audit_log write failed: %s", exc)
+
+    return EventSourceResponse(_event_generator())
+
+
+
 
 class DebugRankEntry(BaseModel):
     rank: int

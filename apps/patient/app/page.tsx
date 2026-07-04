@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   FileText,
+  Loader2,
   LogIn,
   LogOut,
   MessageSquare,
@@ -17,14 +18,15 @@ import {
   Zap,
 } from 'lucide-react';
 import {
-  ChatApiResponse,
   FreeLimitError,
   PatientInfo,
   SourceChunk,
+  SseNodeEvent,
+  SseDoneEvent,
   getCurrentPatient,
   logout,
   requestMagicLink,
-  sendChatMessage,
+  streamChatMessage,
 } from '@/lib/api';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -43,11 +45,46 @@ interface Message {
   latency_ms?: number;
   emergency_detected?: boolean;
   emergency_type?: string;
+  // Week 14: streaming state
+  isStreaming?: boolean;
+  nodeProgress?: string;  // current node label e.g. "Searching knowledge base..."
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Sub-components
 // ─────────────────────────────────────────────────────────────────────────────
+
+// Week 14: Node progress indicator shown while streaming
+function NodeProgressBar({ label }: { label: string }) {
+  return (
+    <div style={{
+      display: 'flex',
+      alignItems: 'center',
+      gap: '0.5rem',
+      fontSize: '0.78rem',
+      color: 'var(--coffee-500)',
+      padding: '0.25rem 0',
+    }}>
+      <Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} />
+      <span>{label}</span>
+    </div>
+  );
+}
+
+// Week 14: Streaming cursor (blinking pipe after last token)
+function StreamCursor() {
+  return (
+    <span style={{
+      display: 'inline-block',
+      width: '2px',
+      height: '1em',
+      background: 'var(--orange-500)',
+      marginLeft: '1px',
+      verticalAlign: 'text-bottom',
+      animation: 'blink 1s step-start infinite',
+    }} />
+  );
+}
 
 function EmergencyBanner({ type }: { type: string }) {
   return (
@@ -227,6 +264,7 @@ export default function ChatPage() {
   const [messagesRemaining, setMessagesRemaining] = useState<number | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
 
   // Load current patient on mount
   useEffect(() => {
@@ -263,51 +301,112 @@ export default function ChatPage() {
     }
     setLoading(true);
 
-    try {
-      const response: ChatApiResponse = await sendChatMessage(query);
+    // Create the AI bubble immediately with streaming state
+    const aiMsgId = crypto.randomUUID();
+    const aiMsg: Message = {
+      id: aiMsgId,
+      role: 'ai',
+      content: '',
+      timestamp: new Date(),
+      isStreaming: true,
+      nodeProgress: 'Connecting...',
+    };
+    setMessages((prev) => [...prev, aiMsg]);
 
-      if (response.emergency_detected) {
-        setEmergencyType(response.emergency_type);
-        setShowEmergency(true);
+    // Cancel any previous stream
+    streamAbortRef.current?.abort();
+
+    const startTs = Date.now();
+
+    streamAbortRef.current = streamChatMessage(
+      query,
+      (event) => {
+        if (event.type === 'node') {
+          // Update progress label
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === aiMsgId ? { ...m, nodeProgress: event.label } : m
+            )
+          );
+        } else if (event.type === 'token') {
+          // Append token to bubble content
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === aiMsgId
+                ? { ...m, content: m.content + event.token, nodeProgress: undefined }
+                : m
+            )
+          );
+        } else if (event.type === 'done') {
+          const done = event as SseDoneEvent;
+          const latency = Date.now() - startTs;
+
+          if (done.emergency_detected) {
+            setEmergencyType(done.emergency_type);
+            setShowEmergency(true);
+          }
+
+          // Finalize the bubble with all metadata
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === aiMsgId
+                ? {
+                    ...m,
+                    content: done.answer || m.content,
+                    isStreaming: false,
+                    nodeProgress: undefined,
+                    confidence_level: done.confidence_level,
+                    confidence_score: done.confidence_score,
+                    sources: done.sources,
+                    latency_ms: latency,
+                    emergency_detected: done.emergency_detected,
+                    emergency_type: done.emergency_type,
+                  }
+                : m
+            )
+          );
+          setLoading(false);
+        } else if (event.type === 'error') {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === aiMsgId
+                ? {
+                    ...m,
+                    content: event.message || 'Something went wrong. Please try again.',
+                    isStreaming: false,
+                    nodeProgress: undefined,
+                    confidence_level: 'low',
+                  }
+                : m
+            )
+          );
+          setLoading(false);
+        }
+      },
+      (err) => {
+        if (err instanceof FreeLimitError) {
+          setShowLoginWall(true);
+          // Remove both the user message and the empty AI bubble
+          setMessages((prev) => prev.filter((m) => m.id !== userMsg.id && m.id !== aiMsgId));
+          setInput(query);
+        } else {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === aiMsgId
+                ? {
+                    ...m,
+                    content: err.message || 'Something went wrong. Please try again.',
+                    isStreaming: false,
+                    nodeProgress: undefined,
+                    confidence_level: 'low',
+                  }
+                : m
+            )
+          );
+        }
+        setLoading(false);
       }
-
-      if (response.messages_remaining !== null && response.messages_remaining !== undefined) {
-        setMessagesRemaining(response.messages_remaining);
-      }
-
-      const aiMsg: Message = {
-        id: crypto.randomUUID(),
-        role: 'ai',
-        content: response.answer,
-        timestamp: new Date(),
-        confidence_level: response.confidence_level,
-        confidence_score: response.confidence_score,
-        sources: response.sources,
-        latency_ms: response.latency_ms,
-        emergency_detected: response.emergency_detected,
-        emergency_type: response.emergency_type,
-      };
-
-      setMessages((prev) => [...prev, aiMsg]);
-    } catch (err) {
-      if (err instanceof FreeLimitError) {
-        setShowLoginWall(true);
-        // Remove the user message since we didn't get a response
-        setMessages((prev) => prev.filter((m) => m.id !== userMsg.id));
-        setInput(query);
-      } else {
-        const errMsg: Message = {
-          id: crypto.randomUUID(),
-          role: 'ai',
-          content: err instanceof Error ? err.message : 'Something went wrong. Please try again.',
-          timestamp: new Date(),
-          confidence_level: 'low',
-        };
-        setMessages((prev) => [...prev, errMsg]);
-      }
-    } finally {
-      setLoading(false);
-    }
+    );
   }, [input, loading]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -392,30 +491,45 @@ export default function ChatPage() {
             ) : (
               <>
                 <div className="bubble ai">
-                  <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.65 }}>{msg.content}</div>
-                  {msg.sources && msg.sources.length > 0 && (
+                  {/* Node progress indicator (streaming pre-token phase) */}
+                  {msg.nodeProgress && (
+                    <NodeProgressBar label={msg.nodeProgress} />
+                  )}
+                  {/* Streaming token content */}
+                  {msg.content && (
+                    <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.65 }}>
+                      {msg.content}
+                      {msg.isStreaming && <StreamCursor />}
+                    </div>
+                  )}
+                  {/* Sources (shown after streaming completes) */}
+                  {!msg.isStreaming && msg.sources && msg.sources.length > 0 && (
                     <SourcesAccordion sources={msg.sources} />
                   )}
                 </div>
-                <div className="bubble-meta">
-                  {msg.confidence_level && (
-                    <ConfidenceBadge level={msg.confidence_level} score={msg.confidence_score} />
-                  )}
-                  {msg.latency_ms && (
-                    <span>{msg.latency_ms}ms</span>
-                  )}
-                  {msg.emergency_detected && (
-                    <span style={{ color: 'var(--error-500)', display: 'flex', alignItems: 'center', gap: '3px' }}>
-                      <AlertTriangle size={11} /> Emergency
-                    </span>
-                  )}
-                </div>
+                {/* Metadata row (only after streaming completes) */}
+                {!msg.isStreaming && (
+                  <div className="bubble-meta">
+                    {msg.confidence_level && (
+                      <ConfidenceBadge level={msg.confidence_level} score={msg.confidence_score} />
+                    )}
+                    {msg.latency_ms && (
+                      <span>{msg.latency_ms}ms</span>
+                    )}
+                    {msg.emergency_detected && (
+                      <span style={{ color: 'var(--error-500)', display: 'flex', alignItems: 'center', gap: '3px' }}>
+                        <AlertTriangle size={11} /> Emergency
+                      </span>
+                    )}
+                  </div>
+                )}
               </>
             )}
           </div>
         ))}
 
-        {loading && <TypingIndicator />}
+        {/* Only show typing indicator when NOT in streaming mode (fallback) */}
+        {loading && !messages.some(m => m.isStreaming) && <TypingIndicator />}
         <div ref={bottomRef} />
       </main>
 

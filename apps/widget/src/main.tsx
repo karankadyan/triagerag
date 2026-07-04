@@ -195,6 +195,9 @@ interface Msg {
   content: string;
   confidence?: string;
   emergency?: boolean;
+  // Week 14: streaming state
+  streaming?: boolean;
+  nodeLabel?: string;
 }
 
 // ── Widget React app ──────────────────────────────────────────────────────────
@@ -212,6 +215,8 @@ function Widget({ doctorId, apiBase }: { doctorId: string; apiBase: string }) {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading]);
 
+  const streamAbortRef = useRef<AbortController | null>(null);
+
   const send = useCallback(async () => {
     const q = input.trim();
     if (!q || loading || limitReached) return;
@@ -222,47 +227,117 @@ function Widget({ doctorId, apiBase }: { doctorId: string; apiBase: string }) {
     setMessages(prev => [...prev, userMsg]);
     setLoading(true);
 
-    try {
-      const res = await fetch(`${apiBase}/api/v1/chat/${doctorId}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ query: q, top_k: 5 }),
-      });
+    // Create AI bubble immediately
+    const aiId = crypto.randomUUID();
+    setMessages(prev => [...prev, {
+      id: aiId, role: 'ai', content: '', streaming: true, nodeLabel: 'Connecting...',
+    }]);
+
+    streamAbortRef.current?.abort();
+
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+
+    (async () => {
+      let res: Response;
+      try {
+        res = await fetch(`${apiBase}/api/v1/chat/${doctorId}/stream`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ query: q, top_k: 5 }),
+          signal: controller.signal,
+        });
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return;
+        setMessages(prev => prev.map(m => m.id === aiId
+          ? { ...m, content: 'Connection failed.', streaming: false, nodeLabel: undefined, confidence: 'low' }
+          : m
+        ));
+        setLoading(false);
+        return;
+      }
 
       if (res.status === 403) {
         const d = await res.json().catch(() => ({}));
         if (d.detail === 'FREE_LIMIT_REACHED') {
           setLimitReached(true);
-          setMessages(prev => prev.filter(m => m.id !== userMsg.id));
+          setMessages(prev => prev.filter(m => m.id !== userMsg.id && m.id !== aiId));
           setInput(q);
+          setLoading(false);
           return;
         }
       }
 
-      if (!res.ok) throw new Error(`Server error ${res.status}`);
-      const data = await res.json();
+      if (!res.ok || !res.body) {
+        setMessages(prev => prev.map(m => m.id === aiId
+          ? { ...m, content: `Server error ${res.status}`, streaming: false, nodeLabel: undefined, confidence: 'low' }
+          : m
+        ));
+        setLoading(false);
+        return;
+      }
 
-      if (data.emergency_detected) setEmergency(true);
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
 
-      setMessages(prev => [...prev, {
-        id: crypto.randomUUID(),
-        role: 'ai',
-        content: data.answer,
-        confidence: data.confidence_level,
-        emergency: data.emergency_detected,
-      }]);
-    } catch (err) {
-      setMessages(prev => [...prev, {
-        id: crypto.randomUUID(),
-        role: 'ai',
-        content: err instanceof Error ? err.message : 'Something went wrong.',
-        confidence: 'low',
-      }]);
-    } finally {
-      setLoading(false);
-    }
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split('\n');
+          buf = lines.pop() ?? '';
+          for (const line of lines) {
+            if (!line.startsWith('data: ')) continue;
+            const raw = line.slice(6).trim();
+            if (!raw || raw === '[DONE]') continue;
+            try {
+              const ev = JSON.parse(raw);
+              if (ev.type === 'node') {
+                setMessages(prev => prev.map(m => m.id === aiId ? { ...m, nodeLabel: ev.label } : m));
+              } else if (ev.type === 'token') {
+                setMessages(prev => prev.map(m => m.id === aiId
+                  ? { ...m, content: m.content + ev.token, nodeLabel: undefined }
+                  : m
+                ));
+              } else if (ev.type === 'done') {
+                if (ev.emergency_detected) setEmergency(true);
+                setMessages(prev => prev.map(m => m.id === aiId
+                  ? {
+                      ...m,
+                      content: ev.answer || m.content,
+                      streaming: false,
+                      nodeLabel: undefined,
+                      confidence: ev.confidence_level,
+                      emergency: ev.emergency_detected,
+                    }
+                  : m
+                ));
+                setLoading(false);
+              } else if (ev.type === 'error') {
+                setMessages(prev => prev.map(m => m.id === aiId
+                  ? { ...m, content: ev.message || 'Something went wrong.', streaming: false, nodeLabel: undefined, confidence: 'low' }
+                  : m
+                ));
+                setLoading(false);
+              }
+            } catch { /* skip malformed */ }
+          }
+        }
+      } catch (err) {
+        if ((err as Error).name !== 'AbortError') {
+          setMessages(prev => prev.map(m => m.id === aiId
+            ? { ...m, content: 'Stream interrupted.', streaming: false, nodeLabel: undefined, confidence: 'low' }
+            : m
+          ));
+          setLoading(false);
+        }
+      }
+    })();
   }, [input, loading, limitReached, doctorId, apiBase]);
+
 
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
@@ -316,8 +391,22 @@ function Widget({ doctorId, apiBase }: { doctorId: string; apiBase: string }) {
             {messages.map(msg => (
               <div key={msg.id} className={`msg-row ${msg.role}`}>
                 <div className={`bubble ${msg.role}`}>
-                  {msg.content}
-                  {msg.role === 'ai' && msg.confidence && (
+                  {/* Node progress (pre-token phase) */}
+                  {msg.role === 'ai' && msg.nodeLabel && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.72rem', opacity: 0.7 }}>
+                      <span style={{ animation: 'spin 1s linear infinite', display: 'inline-block' }}>⟳</span>
+                      {msg.nodeLabel}
+                    </div>
+                  )}
+                  {/* Message content with optional streaming cursor */}
+                  {msg.content && (
+                    <span>
+                      {msg.content}
+                      {msg.streaming && <span style={{ opacity: 0.8, animation: 'blink 1s step-start infinite' }}>▌</span>}
+                    </span>
+                  )}
+                  {/* Metadata (shown after streaming completes) */}
+                  {msg.role === 'ai' && !msg.streaming && msg.confidence && (
                     <div>
                       <span className={`badge badge-${msg.confidence}`}>
                         {msg.confidence} confidence
@@ -332,7 +421,8 @@ function Widget({ doctorId, apiBase }: { doctorId: string; apiBase: string }) {
                 </div>
               </div>
             ))}
-            {loading && (
+            {/* Fallback typing indicator (only when no streaming bubble) */}
+            {loading && !messages.some(m => m.streaming) && (
               <div className="msg-row ai">
                 <div className="bubble ai" style={{ padding: 0 }}>
                   <div className="typing">

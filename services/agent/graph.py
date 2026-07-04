@@ -232,3 +232,156 @@ async def run_agent(
         )
 
     return final_state
+
+
+# ── Week 14: SSE Streaming ────────────────────────────────────────────────────
+
+# Human-readable labels for each graph node shown in the UI progress bar
+_NODE_LABELS: dict[str, str] = {
+    "safety_node":             "Checking safety...",
+    "input_sanitizer_node":    "Processing query...",
+    "retriever_node":          "Searching knowledge base...",
+    "grader_node":             "Grading results...",
+    "query_rewriter_node":     "Refining query...",
+    "output_validator_node":   "Validating confidence...",
+    "generator_node":          "Generating answer...",
+    "disclaimer_appender_node":"Adding disclaimer...",
+    "fallback_node":           "Preparing fallback response...",
+}
+
+
+async def run_agent_stream(
+    query: str,
+    doctor_id: str,
+    top_k: int = 5,
+    document_ids: Optional[list[str]] = None,
+    trace_id: Optional[str] = None,
+    max_retries: int = 2,
+):
+    """
+    Async generator that yields SSE-ready dicts for the streaming chat endpoint.
+
+    Event types emitted in order:
+      1. {"type": "start",    "trace_id": "...", "query": "..."}
+      2. {"type": "node",     "node": "retriever_node", "label": "Searching...", "seq": 1}
+         (one event per node as it completes)
+      3. {"type": "token",    "token": "partial answer text..."}
+         (streamed tokens from generator_node, if LLM supports streaming)
+      4. {"type": "done",     "answer": "...", "sources": [...], ...full final state fields}
+      5. {"type": "error",    "message": "..."} — only if something goes wrong
+
+    The consumer (patient portal) renders:
+      - Step 2 as an animated "Searching knowledge base..." progress bar
+      - Step 3 as character-by-character text appearing in the chat bubble
+      - Step 4 fills in confidence badge, sources accordion, latency
+    """
+    import json
+    from agent.state import initial_state
+
+    state = initial_state(
+        query=query,
+        doctor_id=doctor_id,
+        top_k=top_k,
+        document_ids=document_ids,
+        trace_id=trace_id,
+        max_retries=max_retries,
+    )
+
+    graph = get_graph()
+    config = {"recursion_limit": 30}
+    actual_trace_id = state["trace_id"]
+
+    logger.info(
+        "run_agent_stream start: trace_id=%s query=%r doctor_id=%s",
+        actual_trace_id, query[:60], doctor_id,
+    )
+
+    # ── 1. Start event ────────────────────────────────────────────────────────
+    yield json.dumps({
+        "type": "start",
+        "trace_id": actual_trace_id,
+        "query": query,
+    })
+
+    node_seq = 0
+    final_state: Optional[dict[str, Any]] = None
+
+    try:
+        # ── 2. Stream graph events using astream_events ───────────────────────
+        # Version "v2" gives richer metadata including node names
+        async for event in graph.astream_events(state, config=config, version="v2"):
+            kind = event.get("event", "")
+            name = event.get("name", "")
+
+            # Node completed — emit progress event
+            if kind == "on_chain_end" and name in _NODE_LABELS:
+                node_seq += 1
+                yield json.dumps({
+                    "type": "node",
+                    "node": name,
+                    "label": _NODE_LABELS[name],
+                    "seq": node_seq,
+                })
+
+            # LLM token streaming from generator node
+            elif kind == "on_chat_model_stream":
+                chunk = event.get("data", {}).get("chunk")
+                if chunk:
+                    token_text = ""
+                    if hasattr(chunk, "content"):
+                        token_text = chunk.content
+                    elif isinstance(chunk, str):
+                        token_text = chunk
+                    if token_text:
+                        yield json.dumps({
+                            "type": "token",
+                            "token": token_text,
+                        })
+
+            # Capture final graph output
+            elif kind == "on_chain_end" and name == "LangGraph":
+                output = event.get("data", {}).get("output")
+                if isinstance(output, dict):
+                    final_state = output
+
+        # ── 3. Fallback: if astream_events didn't capture final state, invoke ──
+        if final_state is None:
+            final_state = await graph.ainvoke(state, config=config)
+
+        # ── 4. Done event with full response ──────────────────────────────────
+        conf = final_state.get("confidence_score", 0.0)
+        if conf >= 0.7:
+            confidence_level = "high"
+        elif conf >= 0.4:
+            confidence_level = "medium"
+        else:
+            confidence_level = "low"
+
+        yield json.dumps({
+            "type": "done",
+            "trace_id": final_state.get("trace_id", actual_trace_id),
+            "answer": final_state.get("answer", "No answer generated."),
+            "sources": final_state.get("sources", []),
+            "model": final_state.get("model", "unknown"),
+            "grader_decision": final_state.get("grader_decision", "pending"),
+            "grader_reasoning": final_state.get("grader_reasoning", ""),
+            "retry_count": final_state.get("retry_count", 0),
+            "node_timings": final_state.get("node_timings", {}),
+            "confidence_score": conf,
+            "confidence_level": confidence_level,
+            "flagged_for_review": final_state.get("flagged_for_review", False),
+            "review_queue_id": final_state.get("review_queue_id"),
+            "emergency_detected": final_state.get("emergency_detected", False),
+            "emergency_type": final_state.get("emergency_type", ""),
+            "pii_found": final_state.get("pii_found", False),
+            "had_context": final_state.get("had_context", False),
+            "chunks_retrieved": len(final_state.get("retrieved_chunks", [])),
+        })
+
+    except Exception as exc:
+        logger.error("run_agent_stream error: trace_id=%s %s", actual_trace_id, exc, exc_info=True)
+        yield json.dumps({
+            "type": "error",
+            "message": f"Agent error: {exc}",
+            "trace_id": actual_trace_id,
+        })
