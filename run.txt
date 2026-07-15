@@ -205,3 +205,228 @@ npm run dev
 # Open http://localhost:5173
 # Click orange FAB → type question → observe streaming tokens
 ```
+
+---
+
+## 9. Week 15 — Persistent Hybrid Search Commands
+
+### Apply Week 15 migrations (tsvector + cache_version)
+```bash
+cd services/api
+.venv/bin/alembic upgrade head
+# Expected:
+# Running upgrade 20260707_trace_id -> 20260714_tsvector
+# Running upgrade 20260714_tsvector -> 20260714_cache_version
+```
+
+### Verify tsvector column + GIN index exist
+```bash
+psql -d medical_rag -c "
+  SELECT column_name, data_type 
+  FROM information_schema.columns 
+  WHERE table_name = 'chunks' AND column_name = 'ts_content';
+"
+# Expected: ts_content | tsvector
+
+psql -d medical_rag -c "
+  SELECT indexname, indexdef FROM pg_indexes 
+  WHERE tablename = 'chunks' AND indexname LIKE 'idx_chunks_ts%';
+"
+# Expected: idx_chunks_ts_content (GIN) + idx_chunks_ts_doctor (partial GIN)
+```
+
+### Test Postgres FTS via psql
+```bash
+# Replace with your doctor_id
+psql -d medical_rag -c "
+  SELECT c.id::text, ts_rank_cd(c.ts_content, q) AS rank, left(c.content, 80)
+  FROM chunks c, plainto_tsquery('english', 'lisinopril side effects') q
+  WHERE c.ts_content @@ q
+  ORDER BY rank DESC LIMIT 5;
+"
+```
+
+### Test debug endpoint (now returns fts_top instead of bm25_top)
+```bash
+curl -s -X POST http://localhost:8000/api/v1/chat/00000000-0000-0000-0000-000000000001/debug \
+  -H "Content-Type: application/json" \
+  -d '{"query":"lisinopril side effects","top_k":3}' | python3 -m json.tool
+# Response now has: vector_top, fts_top (was bm25_top), hybrid_top
+```
+
+### Verify cache_version increments on upload
+```bash
+# Before upload:
+psql -d medical_rag -c "SELECT cache_version FROM doctors WHERE id = '00000000-0000-0000-0000-000000000001'::uuid;"
+# Upload a document via the dashboard
+# After upload:
+psql -d medical_rag -c "SELECT cache_version FROM doctors WHERE id = '00000000-0000-0000-0000-000000000001'::uuid;"
+# Expected: cache_version incremented by 1
+```
+
+### Rollback Week 15 migrations (if needed)
+```bash
+cd services/api
+.venv/bin/alembic downgrade 20260707_trace_id
+```
+
+---
+
+## 10. Week 16 — Production Packaging Commands
+
+### Start full production stack (all services in Docker)
+```bash
+# Configure environment first
+cp .env.example .env && nano .env
+
+# Start all services (builds images automatically)
+make prod-up
+
+# Apply DB migrations
+make migrate
+
+# Check all services are healthy
+make status
+```
+
+### Access portals (after make prod-up)
+```
+Patient Portal:   https://your-domain.com
+Admin Portal:     https://your-domain.com/admin
+API Docs:         https://your-domain.com/api/docs
+API Health:       https://your-domain.com/health
+```
+
+### Backup & restore
+```bash
+# Create timestamped backup
+make backup
+# → ./backups/medical_rag_20260716_020000.sql.gz
+
+# Restore from backup
+make restore BACKUP=./backups/medical_rag_20260716_020000.sql.gz
+```
+
+### Validate production Redis eviction policies
+```bash
+# Auth Redis — must be noeviction
+docker exec medical_rag_redis_auth redis-cli CONFIG GET maxmemory-policy
+# Expected: maxmemory-policy → noeviction
+
+# Cache Redis — must be allkeys-lru
+docker exec medical_rag_redis_cache redis-cli CONFIG GET maxmemory-policy
+# Expected: maxmemory-policy → allkeys-lru
+
+# Celery Redis — must be noeviction
+docker exec medical_rag_redis_celery redis-cli CONFIG GET maxmemory-policy
+# Expected: maxmemory-policy → noeviction
+```
+
+### Validate PgBouncer is proxying connections
+```bash
+# Check PgBouncer stats
+docker exec medical_rag_pgbouncer psql -p 5432 -U medical_rag_user pgbouncer -c "SHOW POOLS;"
+```
+
+### Generate production secrets
+```bash
+# JWT_SECRET
+openssl rand -hex 32
+
+# ANON_SESSION_SECRET
+openssl rand -hex 32
+```
+
+### Test Nginx SSE proxying
+```bash
+# Should see data: {...} lines streaming in real-time (not after 30s delay)
+curl -N -H "Accept: text/event-stream" \
+  https://your-domain.com/api/v1/chat/YOUR_DOCTOR_ID/stream \
+  -d '{"query":"what is lisinopril"}' \
+  -H "Content-Type: application/json"
+```
+
+---
+
+## Week 17 — Emergency Classifier & Observability
+
+### Run Emergency Classifier Tests (no LLM required, < 1 second)
+```bash
+cd services/api
+.venv/bin/pytest tests/test_emergency_classifier.py -v
+# Expected: 57 passed in ~0.04s
+```
+
+### Run all API tests (includes RLS + emergency classifier)
+```bash
+cd services/api
+.venv/bin/pytest tests/ -v --ignore=tests/test_rls.py   # skip integration tests
+```
+
+### Verify structlog trace_id in logs
+```bash
+# Start the API and check log output — every line should have trace_id
+cd services/api
+uvicorn main:app --reload
+
+# In another terminal, make a request:
+curl -s http://localhost:8000/api/v1/health \
+  -H "X-Doctor-ID: 00000000-0000-0000-0000-000000000001"
+
+# Logs should now be JSON with trace_id:
+# {"timestamp": "...", "level": "info", "trace_id": "abc...", "event": "request_start"}
+# You can also set X-Trace-ID header to propagate your own ID:
+curl -s http://localhost:8000/api/v1/health \
+  -H "X-Trace-ID: my-custom-trace-123" \
+  -H "X-Doctor-ID: 00000000-0000-0000-0000-000000000001"
+# Response will include: X-Trace-ID: my-custom-trace-123
+```
+
+### Test emergency classifier manually
+```bash
+# Test Tier 1 (regex) detection — should be INSTANT
+python3 - << 'PYEOF'
+import sys
+sys.path.insert(0, 'services/agent/nodes')
+from emergency_keywords import regex_detect
+
+tests = [
+    ("I have chest pain",           True,  "cardiac"),
+    ("What causes chest pain?",     False, None),
+    ("I want to kill myself",       True,  "mental_health"),
+    ("Baby isn't breathing",        True,  "breathing"),
+    ("My child swallowed bleach",   True,  "overdose"),
+    ("worst headache of my life",   True,  "stroke"),
+    ("I feel tired today",          False, None),
+]
+all_pass = True
+for query, expected_detected, expected_type in tests:
+    result = regex_detect(query)
+    detected = result is not None
+    ok = detected == expected_detected and (result == expected_type if expected_type else result is None)
+    status = "✅" if ok else "❌"
+    print(f"{status} [{result or 'None':15}] {query!r}")
+    if not ok:
+        all_pass = False
+print()
+print("ALL PASS ✅" if all_pass else "FAILURES ❌")
+PYEOF
+```
+
+### Check admin dashboard cost card
+```bash
+# Visit the admin dashboard at:
+http://localhost:3000
+
+# You should see a 5th metric card: "Est. Monthly Cost"
+# Formula: total_queries × 800 tokens × $5.00/1M tokens (GPT-4o estimate)
+```
+
+### Verify patient confidence badge (no raw score)
+```bash
+# Visit the patient portal at:
+http://localhost:3001
+
+# After an AI response, hover over the badge to see tooltip.
+# Badge should show: "● High confidence" (NOT "0.88" or "88%")
+```

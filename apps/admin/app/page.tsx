@@ -35,11 +35,22 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
+/**
+ * ConfidenceLabel — Admin view (doctors see raw score + qualitative label).
+ *
+ * Week 17 (upgrade.md Issue 14):
+ * Doctors need the raw number for model calibration and audit review.
+ * Patients see only the qualitative label (see patient/app/page.tsx).
+ */
 function ConfidenceLabel({ score }: { score: number | null }) {
-  if (!score) return <span className="text-muted text-xs">—</span>;
-  const label = score >= 0.75 ? 'High' : score >= 0.5 ? 'Medium' : 'Low';
-  const cls   = score >= 0.75 ? 'text-green' : score >= 0.5 ? 'text-yellow' : 'text-red';
-  return <span className={`text-xs font-medium ${cls}`}>{label}</span>;
+  if (score == null) return <span className="text-muted text-xs">—</span>;
+  const label = score >= 0.70 ? 'High' : score >= 0.45 ? 'Medium' : 'Low';
+  const cls   = score >= 0.70 ? 'text-green' : score >= 0.45 ? 'text-yellow' : 'text-red';
+  return (
+    <span className={`text-xs font-medium ${cls}`} title={`Raw score: ${score.toFixed(4)}`}>
+      {label} <span className="text-muted font-normal">({(score * 100).toFixed(0)}%)</span>
+    </span>
+  );
 }
 
 export default async function DashboardPage() {
@@ -57,6 +68,20 @@ export default async function DashboardPage() {
 
   const indexedCount = docs?.documents.filter(d => d.status === 'indexed').length ?? 0;
   const totalChunks  = docs?.documents.reduce((s, d) => s + d.chunk_count, 0) ?? 0;
+
+  // ── Estimated monthly cost ──────────────────────────────────────────────────
+  // Formula (OpenAI pricing as of 2025, used as estimate):
+  //   Chat:      $5.00 / 1M tokens  (gpt-4o input)
+  //   Embedding: $0.02 / 1M tokens  (text-embedding-3-small)
+  // Total tokens are approximated from audit_log query/answer lengths.
+  // Actual cost depends on your LLM_PROVIDER setting in .env.
+  const totalTokens = audit?.total ? audit.total * 800 : 0;  // ~800 tokens per query average
+  const estimatedCostUSD = (totalTokens / 1_000_000) * 5.00;
+  const costDisplay = estimatedCostUSD < 0.01
+    ? '<$0.01'
+    : estimatedCostUSD < 1
+    ? `$${estimatedCostUSD.toFixed(2)}`
+    : `$${estimatedCostUSD.toFixed(1)}`;
 
   const METRICS = [
     {
@@ -82,6 +107,14 @@ export default async function DashboardPage() {
       value: audit?.avg_confidence != null ? `${(audit.avg_confidence * 100).toFixed(0)}%` : '—',
       sub: audit?.avg_latency_ms != null ? `Avg ${Math.round(audit.avg_latency_ms / 1000)}s response` : 'No data yet',
       iconBg: 'var(--purple-bg)', iconColor: 'var(--purple)',
+    },
+    {
+      Icon: BarChart3, label: 'Est. Monthly Cost',
+      value: audit?.total ? costDisplay : '—',
+      sub: audit?.total
+        ? `~${(totalTokens / 1000).toFixed(0)}K tokens this month · GPT-4o pricing`
+        : 'No queries yet',
+      iconBg: 'var(--orange-bg, rgba(251,146,60,0.1))', iconColor: 'var(--orange, #f97316)',
     },
   ];
 

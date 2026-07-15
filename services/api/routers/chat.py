@@ -514,14 +514,14 @@ class DebugRankEntry(BaseModel):
 class DebugResponse(BaseModel):
     query: str
     vector_top: list[DebugRankEntry]
-    bm25_top: list[DebugRankEntry]
+    fts_top: list[DebugRankEntry]        # Week 15: was bm25_top (now Postgres FTS)
     hybrid_top: list[DebugRankEntry]
-    note: str = "similarity field = cosine for vector, normalized BM25 for sparse, RRF score for hybrid"
+    note: str = "similarity field = cosine for vector, normalized ts_rank_cd for FTS, RRF score for hybrid"
 
 
 @router.post("/{doctor_id}/debug", response_model=DebugResponse, tags=["Debug"])
 async def chat_debug(doctor_id: str, body: ChatRequest):
-    """Compare vector-only vs BM25-only vs hybrid RRF rankings for the same query."""
+    """Compare vector-only vs Postgres FTS vs hybrid RRF rankings for the same query."""
     import os, sys
     api_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     services_path = os.path.abspath(os.path.join(api_path, ".."))
@@ -566,6 +566,6 @@ async def chat_debug(doctor_id: str, body: ChatRequest):
     return DebugResponse(
         query=body.query,
         vector_top=fmt_list(debug_data["vector_top"]),
-        bm25_top=fmt_list(debug_data["bm25_top"]),
+        fts_top=fmt_list(debug_data["fts_top"]),        # Week 15: was bm25_top
         hybrid_top=fmt_list(debug_data["hybrid_top"], use_fused=True),
     )

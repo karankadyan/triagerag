@@ -99,14 +99,43 @@ function EmergencyBanner({ type }: { type: string }) {
   );
 }
 
-function ConfidenceBadge({ level, score }: { level: string; score?: number }) {
+/**
+ * ConfidenceBadge — shown to PATIENTS only.
+ *
+ * Week 17 (upgrade.md Issue 14):
+ * Patients must NOT see the raw confidence float (e.g. "0.88").
+ * A raw number implies false precision and causes over-trust or under-trust.
+ * Qualitative labels ("High / Medium / Low confidence") are safer and
+ * more actionable. The raw score is still stored in audit_logs for doctors.
+ *
+ * score prop is accepted for prop-compatibility but deliberately NOT rendered.
+ */
+function ConfidenceBadge({ level }: { level: string; score?: number }) {
+  const labels: Record<string, string> = {
+    high:    'High confidence',
+    medium:  'Medium confidence',
+    low:     'Low confidence',
+    unknown: 'Confidence unknown',
+  };
+  const icons: Record<string, string> = {
+    high: '●', medium: '◑', low: '○', unknown: '◌',
+  };
+  const tooltips: Record<string, string> = {
+    high:    'This answer is well-supported by your doctor\'s knowledge base.',
+    medium:  'This answer is partially supported. Your doctor may want to review it.',
+    low:     'This answer has low support. Please consult your doctor directly.',
+    unknown: 'Confidence could not be determined for this answer.',
+  };
+
+  const safeLevel = ['high', 'medium', 'low', 'unknown'].includes(level) ? level : 'unknown';
+
   return (
-    <span className={`badge badge-${level}`}>
-      {level === 'high' && '●'}
-      {level === 'medium' && '◑'}
-      {level === 'low' && '○'}
-      {level.charAt(0).toUpperCase() + level.slice(1)} confidence
-      {score !== undefined && ` · ${Math.round(score * 100)}%`}
+    <span
+      className={`badge badge-${safeLevel}`}
+      title={tooltips[safeLevel]}
+      aria-label={`Answer confidence: ${labels[safeLevel]}`}
+    >
+      {icons[safeLevel]}&nbsp;{labels[safeLevel]}
     </span>
   );
 }

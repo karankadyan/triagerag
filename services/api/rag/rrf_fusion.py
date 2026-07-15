@@ -15,14 +15,14 @@ Why 60?
   heavily over rank-2. For medical retrieval we keep k=60 (standard).
 
 Why not just average scores?
-  Vector similarity (cosine, 0–1) and BM25 scores are on completely different
-  scales. Averaging them directly would either over-weight or under-weight one
-  method. RRF uses only *rank positions*, not raw scores — so it's scale-invariant
-  and works regardless of the scoring function.
+  Vector similarity (cosine, 0–1) and FTS ts_rank_cd scores are on completely
+  different scales. Averaging them directly would either over-weight or
+  under-weight one method. RRF uses only *rank positions*, not raw scores —
+  so it's scale-invariant and works regardless of the scoring function.
 
 Example:
   Vector results: [A (rank 1), B (rank 2), C (rank 3)]
-  BM25 results:   [B (rank 1), C (rank 2), A (rank 3)]
+  FTS results:    [B (rank 1), C (rank 2), A (rank 3)]
 
   RRF scores:
     A: 1/(60+1) + 1/(60+3) = 0.01639 + 0.01563 = 0.03202
@@ -30,6 +30,9 @@ Example:
     C: 1/(60+3) + 1/(60+2) = 0.01563 + 0.01613 = 0.03175
 
   B wins because it ranked well in *both* lists — exactly what we want.
+
+Week 15 change: renamed bm25_rank / bm25_score → fts_rank / fts_score
+  (PostgresFTSRetriever replaced BM25Retriever — same RRF logic, new names)
 """
 from dataclasses import dataclass
 from typing import Optional
@@ -54,9 +57,9 @@ class FusedResult:
     chunk: RetrievedChunk
     rrf_score: float
     vector_rank: Optional[int]   # 1-indexed rank in vector results (None if not present)
-    bm25_rank: Optional[int]     # 1-indexed rank in BM25 results (None if not present)
+    fts_rank: Optional[int]      # 1-indexed rank in FTS results (None if not present) [Week 15: was bm25_rank]
     vector_similarity: Optional[float]  # Original cosine similarity
-    bm25_score: Optional[float]         # Normalized BM25 score
+    fts_score: Optional[float]          # Normalized FTS score [Week 15: was bm25_score]
 
     def to_retrieved_chunk(self) -> RetrievedChunk:
         """
@@ -79,22 +82,22 @@ class FusedResult:
 
 def reciprocal_rank_fusion(
     vector_results: list[RetrievedChunk],
-    bm25_results: list[RetrievedChunk],
+    fts_results: list[RetrievedChunk],
     top_k: int = 5,
     k: int = RRF_K,
     vector_weight: float = 0.6,   # Slightly favour semantic search in medical domain
-    bm25_weight: float = 0.4,
+    fts_weight: float = 0.4,
 ) -> list[FusedResult]:
     """
     Merge two ranked result lists using Reciprocal Rank Fusion.
 
     Args:
         vector_results: Chunks ranked by cosine similarity (dense retrieval).
-        bm25_results:   Chunks ranked by BM25 score (sparse retrieval).
+        fts_results:    Chunks ranked by ts_rank_cd (Postgres FTS). [Week 15: was bm25_results]
         top_k:          Number of results to return.
         k:              RRF constant (default 60, per Cormack 2009).
         vector_weight:  Multiplier applied to vector RRF contribution.
-        bm25_weight:    Multiplier applied to BM25 RRF contribution.
+        fts_weight:     Multiplier applied to FTS RRF contribution. [Week 15: was bm25_weight]
 
     Returns:
         list[FusedResult] sorted by RRF score descending, length ≤ top_k.
@@ -102,9 +105,9 @@ def reciprocal_rank_fusion(
     # Build chunk_id → score accumulator
     scores: dict[str, float] = {}
     vector_rank_map: dict[str, int] = {}
-    bm25_rank_map: dict[str, int] = {}
+    fts_rank_map: dict[str, int] = {}
     vector_sim_map: dict[str, float] = {}
-    bm25_sim_map: dict[str, float] = {}
+    fts_sim_map: dict[str, float] = {}
 
     # Build a unified lookup of chunk_id → RetrievedChunk
     all_chunks: dict[str, RetrievedChunk] = {}
@@ -119,14 +122,14 @@ def reciprocal_rank_fusion(
         vector_sim_map[cid] = chunk.similarity
         all_chunks[cid] = chunk
 
-    # ── BM25 contributions ────────────────────────────────────────────────────
-    for rank_0, chunk in enumerate(bm25_results):
+    # ── FTS contributions ─────────────────────────────────────────────────────
+    for rank_0, chunk in enumerate(fts_results):
         rank_1 = rank_0 + 1  # 1-indexed
         cid = chunk.chunk_id
-        rrf_contribution = bm25_weight * (1.0 / (k + rank_1))
+        rrf_contribution = fts_weight * (1.0 / (k + rank_1))
         scores[cid] = scores.get(cid, 0.0) + rrf_contribution
-        bm25_rank_map[cid] = rank_1
-        bm25_sim_map[cid] = chunk.similarity
+        fts_rank_map[cid] = rank_1
+        fts_sim_map[cid] = chunk.similarity
         if cid not in all_chunks:
             all_chunks[cid] = chunk
 
@@ -149,9 +152,9 @@ def reciprocal_rank_fusion(
             chunk=chunk,
             rrf_score=effective_score(cid),   # Store boosted score for transparency
             vector_rank=vector_rank_map.get(cid),
-            bm25_rank=bm25_rank_map.get(cid),
+            fts_rank=fts_rank_map.get(cid),
             vector_similarity=vector_sim_map.get(cid),
-            bm25_score=bm25_sim_map.get(cid),
+            fts_score=fts_sim_map.get(cid),
         ))
 
     return fused

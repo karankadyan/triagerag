@@ -6,6 +6,11 @@ Endpoints:
   GET    /api/v1/documents                — List all documents for current doctor
   GET    /api/v1/documents/{id}/status    — Poll processing status
   DELETE /api/v1/documents/{id}           — Delete document + all its chunks
+
+Week 15: Replaced BM25 cache invalidation with cache_version increment.
+  Postgres FTS (GIN index) needs no explicit invalidation — it's always current.
+  But the semantic (answer) cache must be busted when the KB changes.
+  cache_version is included in the Redis key so old entries are orphaned automatically.
 """
 import logging
 import uuid
@@ -14,13 +19,41 @@ from typing import Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 from pydantic import BaseModel
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, text
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/documents", tags=["Documents"])
 
 DEV_DOCTOR_ID = "00000000-0000-0000-0000-000000000001"
+
+
+# ── Cache version helper ───────────────────────────────────────────────────────
+
+async def _bump_cache_version(doctor_id: str, db_session_factory) -> None:
+    """
+    Atomically increment doctors.cache_version for the given doctor.
+
+    Called after any knowledge base mutation (upload, delete, review correction).
+    The semantic cache key includes cache_version, so old entries become orphaned
+    and expire naturally via Redis TTL — no SCAN+DELETE needed.
+    """
+    try:
+        async with db_session_factory() as session:
+            await session.execute(
+                text("""
+                    UPDATE doctors
+                    SET cache_version = cache_version + 1
+                    WHERE id = :doctor_id::uuid
+                """),
+                {"doctor_id": doctor_id},
+            )
+            await session.commit()
+        logger.info("cache_version bumped for doctor=%s", doctor_id)
+    except Exception as exc:
+        logger.warning("Failed to bump cache_version for doctor=%s: %s", doctor_id, exc)
+        # Non-critical — worst case: semantic cache serves stale answer until TTL
+
 
 
 # ── Schemas ───────────────────────────────────────────────────────────────────
@@ -163,12 +196,9 @@ async def upload_document(
         )
         await pipeline.run(config)
 
-    # Invalidate BM25 index so next chat query rebuilds with the new document
-    try:
-        from rag.bm25_retriever import BM25Retriever
-        BM25Retriever(db_session_factory=AsyncSessionLocal).invalidate(doctor_id)
-    except Exception:
-        pass  # Non-critical
+    # Week 15: Bump cache_version to invalidate semantic cache for this doctor
+    # Postgres FTS (GIN index) doesn't need explicit invalidation — it's always current.
+    await _bump_cache_version(doctor_id, AsyncSessionLocal)
 
 
     return UploadResponse(
@@ -326,12 +356,9 @@ async def delete_document(document_id: str):
     except Exception as e:
         logger.warning("Could not remove file %s: %s", doc.file_path, e)
 
-    # Invalidate BM25 index so it's rebuilt without the deleted document
-    try:
-        from rag.bm25_retriever import BM25Retriever
-        BM25Retriever(db_session_factory=AsyncSessionLocal).invalidate(str(DEV_DOCTOR_ID))
-    except Exception:
-        pass  # Non-critical
+    # Week 15: Bump cache_version to invalidate semantic cache for this doctor
+    # Postgres FTS GIN index is always current — no BM25 re-invalidation needed.
+    await _bump_cache_version(str(DEV_DOCTOR_ID), AsyncSessionLocal)
 
     return DeleteResponse(
         document_id=document_id,

@@ -18,6 +18,9 @@ Why this matters:
   Low-confidence queries represent gaps in the knowledge base. By forcing doctors
   to answer them explicitly, the system learns from real-world use patterns and
   builds a verified answer store that improves over time.
+
+Week 15: bump cache_version after doctor submits a curated answer so semantic
+  cache is invalidated and future patients get the corrected response.
 """
 import logging
 import uuid
@@ -327,6 +330,21 @@ async def resolve_review_queue_item(item_id: str, body: ResolveRequest):
         "ReviewQueue item %s resolved: action=%s doctor=%s",
         item_id, body.action, DEV_DOCTOR_ID,
     )
+
+    # Week 15: bump cache_version so semantic cache is invalidated.
+    # A doctor's curated answer changes the "correct" response for that query.
+    if body.action == "answer":
+        try:
+            from sqlalchemy import text as sa_text
+            from database import AsyncSessionLocal as _db
+            async with _db() as s:
+                await s.execute(
+                    sa_text("UPDATE doctors SET cache_version = cache_version + 1 WHERE id = :did::uuid"),
+                    {"did": DEV_DOCTOR_ID},
+                )
+                await s.commit()
+        except Exception as exc:
+            logger.warning("cache_version bump failed after review resolution: %s", exc)
 
     return ResolveResponse(
         id=str(item.id),

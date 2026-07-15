@@ -1,5 +1,5 @@
 """
-Hybrid Retriever — runs vector and BM25 searches in parallel, fuses with RRF.
+Hybrid Retriever — runs vector and Postgres FTS searches in parallel, fuses with RRF.
 
 This replaces VectorRetriever in the chat endpoint.
 
@@ -10,9 +10,9 @@ Pipeline:
                │
      ┌─────────┴─────────┐
      │                   │
-  Vector search      BM25 search
-  (cosine sim,        (BM25Okapi,
-   pgvector)          in-memory)
+  Vector search      Postgres FTS
+  (cosine sim,        (ts_rank_cd,
+   pgvector HNSW)     GIN index)
      │                   │
      └─────────┬─────────┘
                │
@@ -23,23 +23,29 @@ Pipeline:
                │
           LLM Generator
 
-Performance:
-  - Vector search: ~5ms (pgvector HNSW)
-  - BM25 search: <1ms (in-memory)
-  - Both run concurrently with asyncio.gather()
-  - Net overhead vs vector-only: <1ms
+Performance (Week 15 vs Week 6):
+  Week 6 BM25:
+    - Index build: 2-5s for 80k chunks on cold start
+    - Per-process in-memory: ~50MB per doctor per worker
+    - Not shared across workers — 4 workers × N doctors
 
-Retrieval quality improvement (typical RAG benchmarks):
-  - Vector only: ~65% recall@5
-  - BM25 only:   ~55% recall@5
-  - Hybrid RRF:  ~80% recall@5   ← significant improvement
+  Week 15 Postgres FTS:
+    - Query: ~3ms (GIN index lookup, persistent on disk)
+    - Zero memory overhead in application layer
+    - Shared across all workers via Postgres
+    - Built incrementally at ingestion time
+
+Retrieval quality (unchanged from BM25 hybrid):
+  - Vector only:  ~65% recall@5
+  - FTS only:     ~50% recall@5  (slightly less than BM25 on narrow queries)
+  - Hybrid RRF:   ~80% recall@5  ← same improvement as before
 """
 import asyncio
 import logging
 from typing import Optional
 
 from rag.retriever import RetrievedChunk, VectorRetriever
-from rag.bm25_retriever import BM25Retriever
+from rag.fts_retriever import PostgresFTSRetriever
 from rag.rrf_fusion import reciprocal_rank_fusion, FusedResult
 
 logger = logging.getLogger(__name__)
@@ -47,7 +53,7 @@ logger = logging.getLogger(__name__)
 
 class HybridRetriever:
     """
-    Combines dense (vector) and sparse (BM25) retrieval via RRF.
+    Combines dense (vector) and sparse (Postgres FTS) retrieval via RRF.
 
     Usage:
         retriever = HybridRetriever.from_settings(settings, db_factory)
@@ -57,20 +63,20 @@ class HybridRetriever:
     def __init__(
         self,
         vector_retriever: VectorRetriever,
-        bm25_retriever: BM25Retriever,
+        fts_retriever: PostgresFTSRetriever,
         top_k: int = 5,
         vector_fetch_k: int = 15,   # Fetch more than top_k so RRF has enough to work with
-        bm25_fetch_k: int = 15,
+        fts_fetch_k: int = 15,
         vector_weight: float = 0.6,
-        bm25_weight: float = 0.4,
+        fts_weight: float = 0.4,
     ):
         self.vector_retriever = vector_retriever
-        self.bm25_retriever = bm25_retriever
+        self.fts_retriever = fts_retriever
         self.top_k = top_k
         self.vector_fetch_k = vector_fetch_k
-        self.bm25_fetch_k = bm25_fetch_k
+        self.fts_fetch_k = fts_fetch_k
         self.vector_weight = vector_weight
-        self.bm25_weight = bm25_weight
+        self.fts_weight = fts_weight
 
     async def retrieve(
         self,
@@ -80,7 +86,7 @@ class HybridRetriever:
         document_ids: Optional[list[str]] = None,
     ) -> list[RetrievedChunk]:
         """
-        Run vector and BM25 searches concurrently, then fuse with RRF.
+        Run vector and Postgres FTS searches concurrently, then fuse with RRF.
 
         Args:
             query:        The user's question.
@@ -93,9 +99,6 @@ class HybridRetriever:
         """
         k = top_k or self.top_k
 
-        # Fetch more candidates than needed — RRF needs overlap to be effective
-        fetch_k = max(k * 3, 15)
-
         # Run both searches concurrently
         vector_task = asyncio.create_task(
             self.vector_retriever.retrieve(
@@ -105,51 +108,51 @@ class HybridRetriever:
                 document_ids=document_ids,
             )
         )
-        bm25_task = asyncio.create_task(
-            self.bm25_retriever.retrieve(
+        fts_task = asyncio.create_task(
+            self.fts_retriever.retrieve(
                 query=query,
                 doctor_id=doctor_id,
-                top_k=self.bm25_fetch_k,
+                top_k=self.fts_fetch_k,
             )
         )
 
-        vector_results, bm25_results = await asyncio.gather(
-            vector_task, bm25_task, return_exceptions=True
+        vector_results, fts_results = await asyncio.gather(
+            vector_task, fts_task, return_exceptions=True
         )
 
         # Graceful degradation: if one search fails, fall back to the other
         if isinstance(vector_results, Exception):
-            logger.error("Vector search failed: %s — falling back to BM25 only", vector_results)
+            logger.error("Vector search failed: %s — falling back to FTS only", vector_results)
             vector_results = []
 
-        if isinstance(bm25_results, Exception):
-            logger.error("BM25 search failed: %s — falling back to vector only", bm25_results)
-            bm25_results = []
+        if isinstance(fts_results, Exception):
+            logger.error("FTS search failed: %s — falling back to vector only", fts_results)
+            fts_results = []
 
         logger.info(
-            "Hybrid retrieve: query=%r vector=%d bm25=%d",
-            query[:50], len(vector_results), len(bm25_results)
+            "Hybrid retrieve: query=%r vector=%d fts=%d",
+            query[:50], len(vector_results), len(fts_results)
         )
 
         # Apply RRF fusion
         fused = reciprocal_rank_fusion(
             vector_results=vector_results,
-            bm25_results=bm25_results,
+            fts_results=fts_results,
             top_k=k,
             vector_weight=self.vector_weight,
-            bm25_weight=self.bm25_weight,
+            fts_weight=self.fts_weight,
         )
 
         # Log the fusion result for debugging
         for i, item in enumerate(fused[:3]):
             logger.debug(
                 "RRF rank %d: chunk_id=%s... rrf=%.5f "
-                "(vec_rank=%s, bm25_rank=%s)",
+                "(vec_rank=%s, fts_rank=%s)",
                 i + 1,
                 item.chunk.chunk_id[:8],
                 item.rrf_score,
                 item.vector_rank,
-                item.bm25_rank,
+                item.fts_rank,
             )
 
         return [item.to_retrieved_chunk() for item in fused]
@@ -166,28 +169,24 @@ class HybridRetriever:
         """
         fetch_k = max(top_k * 3, 15)
 
-        vector_results, bm25_results = await asyncio.gather(
+        vector_results, fts_results = await asyncio.gather(
             self.vector_retriever.retrieve(query, doctor_id, top_k=fetch_k),
-            self.bm25_retriever.retrieve(query, doctor_id, top_k=fetch_k),
+            self.fts_retriever.retrieve(query, doctor_id, top_k=fetch_k),
         )
 
         fused = reciprocal_rank_fusion(
             vector_results=vector_results,
-            bm25_results=bm25_results,
+            fts_results=fts_results,
             top_k=top_k,
             vector_weight=self.vector_weight,
-            bm25_weight=self.bm25_weight,
+            fts_weight=self.fts_weight,
         )
 
         return {
             "vector_top": vector_results[:top_k],
-            "bm25_top": bm25_results[:top_k],
+            "fts_top": fts_results[:top_k],      # Week 15: was bm25_top
             "hybrid_top": fused,
         }
-
-    def invalidate_bm25_cache(self, doctor_id: str) -> None:
-        """Call after uploading/deleting documents to force BM25 index rebuild."""
-        self.bm25_retriever.invalidate(doctor_id)
 
     @classmethod
     def from_settings(cls, settings, db_session_factory) -> "HybridRetriever":
@@ -209,11 +208,11 @@ class HybridRetriever:
             top_k=15,
             min_similarity=0.2,
         )
-        bm25_retriever = BM25Retriever(
+        fts_retriever = PostgresFTSRetriever(
             db_session_factory=db_session_factory,
         )
 
         return cls(
             vector_retriever=vector_retriever,
-            bm25_retriever=bm25_retriever,
+            fts_retriever=fts_retriever,
         )

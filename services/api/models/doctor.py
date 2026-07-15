@@ -45,9 +45,15 @@ class Doctor(Base):
     is_suspended: Mapped[bool] = mapped_column(Boolean, default=False)   # Week 13
     is_superadmin: Mapped[bool] = mapped_column(Boolean, default=False)  # Week 13
     features: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Week 15: incremented on KB mutation — invalidates semantic cache namespace
+    cache_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default='0',
+        comment='Incremented on upload/delete/review to bust semantic cache'
+    )
 
     # ── Timestamps ────────────────────────────────────────────────────────────
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
     updated_at: Mapped[datetime] = mapped_column(
         server_default=func.now(), onupdate=func.now()
     )

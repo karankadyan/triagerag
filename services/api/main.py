@@ -21,6 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from config import get_settings
 from database import engine
 from middleware.tenant_guard import TenantMiddleware, get_doctor_id, require_doctor
+from middleware.logging_middleware import TracingMiddleware, configure_structlog
 
 settings = get_settings()
 logger = structlog.get_logger()
@@ -30,8 +31,10 @@ logger = structlog.get_logger()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup and shutdown events."""
+    # Configure structlog JSON output with trace_id (Week 17, Issue 21)
+    configure_structlog()
+
     # Import all models here so SQLAlchemy registers them against Base.metadata
-    # This is required for Alembic autogenerate to detect all tables.
     import models  # noqa: F401
 
     logger.info(
@@ -81,7 +84,11 @@ app.include_router(doctor_auth_router)
 app.include_router(superadmin_router)
 
 # ── Middleware ────────────────────────────────────────────────────────────────
-# Order matters: TenantMiddleware runs first, then CORS
+# Order matters — added outermost first (last to execute on request, first on response):
+#   1. TracingMiddleware — generates trace_id, binds structlog context (outermost)
+#   2. TenantMiddleware — extracts doctor_id from headers
+#   3. CORSMiddleware — innermost (runs before any app code)
+app.add_middleware(TracingMiddleware)
 app.add_middleware(TenantMiddleware)
 app.add_middleware(
     CORSMiddleware,

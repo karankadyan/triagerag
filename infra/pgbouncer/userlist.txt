@@ -1,0 +1,22 @@
+# PgBouncer userlist.txt
+# ─────────────────────────────────────────────────────────────────────────────
+# Format: "username" "md5hash_or_plaintext_password"
+#
+# IMPORTANT: In production, replace plaintext passwords with MD5 hashes:
+#   echo -n "passwordusername" | md5sum
+#   Then prepend "md5" to the hash: "md5<hash>"
+#
+# Example (for medical_app_user with password 'securepassword'):
+#   echo -n "securepasswordmedical_app_user" | md5sum → abc123...
+#   userlist entry: "medical_app_user" "md5abc123..."
+#
+# For development, plaintext is acceptable:
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Application user (used by API workers for all patient/doctor queries)
+# REPLACE with actual production password from your .env
+"medical_app_user" "medical_app_dev_password_2024"
+
+# Admin/migration user (used by Alembic and management scripts)
+# This should be the Postgres superuser — keep this entry for admin access
+"medical_rag_user" "dev_password_change_in_prod"

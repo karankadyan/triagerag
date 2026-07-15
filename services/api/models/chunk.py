@@ -17,7 +17,7 @@ from typing import Optional
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import ForeignKey, Integer, JSON, String, Text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import TSVECTOR, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
@@ -67,6 +67,14 @@ class Chunk(Base):
     section_title: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     # Named `metadata` in DB; `extra_metadata` in Python to avoid SQLAlchemy collision
     extra_metadata: Mapped[dict] = mapped_column("metadata", JSON, default=dict)
+
+    # Week 15: Persistent FTS — GENERATED ALWAYS in Postgres, read-only in Python
+    # Never write this field; Postgres updates it automatically on INSERT/UPDATE.
+    ts_content: Mapped[Optional[object]] = mapped_column(
+        TSVECTOR,
+        nullable=True,
+        comment='Generated tsvector of content — maintained by Postgres'
+    )
 
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 

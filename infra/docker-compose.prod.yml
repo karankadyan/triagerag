@@ -1,0 +1,392 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Medical RAG Platform — Production Docker Compose
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Usage:
+#   cp .env.example .env && vim .env    # Configure your secrets
+#   make prod-up                        # Start all services
+#   make migrate                        # Run DB migrations
+#   make prod-logs                      # Tail logs
+#
+# Services:
+#   postgres     — PostgreSQL 16 + pgvector (source of truth)
+#   pgbouncer    — Connection pooler (API connects here, not directly to Postgres)
+#   redis-auth   — JWT + session tokens (noeviction — never lose auth state)
+#   redis-cache  — Semantic answer cache (allkeys-lru — safe to evict)
+#   redis-celery — Celery task broker (noeviction — never lose queued jobs)
+#   api          — FastAPI backend (2 CPU / 2GB RAM)
+#   worker       — Celery worker for doc ingestion (4 CPU / 4GB RAM)
+#   patient      — Patient portal (Next.js)
+#   admin        — Admin/doctor portal (Next.js)
+#   nginx        — TLS termination + reverse proxy
+#
+# Design choices:
+#   - Named volumes only (no bind mounts ./src → container in prod)
+#   - Resource limits prevent one service from starving others
+#   - restart: unless-stopped for all services
+#   - PgBouncer sits between API and Postgres (fixes Issue 22 connection limit)
+#   - Three separate Redis instances (fixes Issue 6 — mixed eviction policies)
+# ─────────────────────────────────────────────────────────────────────────────
+
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "50m"
+    max-file: "5"
+
+services:
+
+  # ── PostgreSQL 16 + pgvector ────────────────────────────────────────────────
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: medical_rag_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-medical_rag}
+      POSTGRES_USER: ${POSTGRES_USER:-medical_rag_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-medical_rag_user} -d ${POSTGRES_DB:-medical_rag}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    # Postgres is NOT exposed externally — all connections go through PgBouncer
+    expose:
+      - "5432"
+    deploy:
+      resources:
+        limits:
+          cpus: "4"
+          memory: 8G
+        reservations:
+          cpus: "1"
+          memory: 2G
+    logging: *default-logging
+    networks:
+      - backend
+
+  # ── PgBouncer (connection pooler) ───────────────────────────────────────────
+  pgbouncer:
+    image: edoburu/pgbouncer:latest
+    container_name: medical_rag_pgbouncer
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-medical_rag_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-medical_rag}
+      POOL_MODE: session
+      MAX_CLIENT_CONN: 200
+      DEFAULT_POOL_SIZE: 25
+    volumes:
+      - ./infra/pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./infra/pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    expose:
+      - "5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -p 5432"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: *default-logging
+    networks:
+      - backend
+
+  # ── Redis: Auth tokens (noeviction) ─────────────────────────────────────────
+  redis-auth:
+    image: redis:7-alpine
+    container_name: medical_rag_redis_auth
+    restart: unless-stopped
+    command: redis-server /usr/local/etc/redis/redis.conf
+    volumes:
+      - ./infra/redis/redis-auth.conf:/usr/local/etc/redis/redis.conf:ro
+      - redis_auth_data:/data
+    expose:
+      - "6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    logging: *default-logging
+    networks:
+      - backend
+
+  # ── Redis: Semantic cache (allkeys-lru, safe to evict) ──────────────────────
+  redis-cache:
+    image: redis:7-alpine
+    container_name: medical_rag_redis_cache
+    restart: unless-stopped
+    command: redis-server /usr/local/etc/redis/redis.conf
+    volumes:
+      - ./infra/redis/redis-cache.conf:/usr/local/etc/redis/redis.conf:ro
+      - redis_cache_data:/data
+    expose:
+      - "6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 768M
+    logging: *default-logging
+    networks:
+      - backend
+
+  # ── Redis: Celery broker (noeviction) ────────────────────────────────────────
+  redis-celery:
+    image: redis:7-alpine
+    container_name: medical_rag_redis_celery
+    restart: unless-stopped
+    command: redis-server /usr/local/etc/redis/redis.conf
+    volumes:
+      - ./infra/redis/redis-celery.conf:/usr/local/etc/redis/redis.conf:ro
+      - redis_celery_data:/data
+    expose:
+      - "6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    logging: *default-logging
+    networks:
+      - backend
+
+  # ── FastAPI Backend ──────────────────────────────────────────────────────────
+  api:
+    build:
+      context: ./services/api
+      dockerfile: Dockerfile
+    container_name: medical_rag_api
+    restart: unless-stopped
+    environment:
+      # Database — via PgBouncer (not direct Postgres)
+      PGBOUNCER_URL: postgresql+asyncpg://${POSTGRES_APP_USER:-medical_app_user}:${POSTGRES_APP_PASSWORD}@pgbouncer:5432/${POSTGRES_DB:-medical_rag}
+      POSTGRES_HOST: pgbouncer
+      POSTGRES_USER: ${POSTGRES_USER:-medical_rag_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-medical_rag}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-medical_app_user}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD}
+      # Redis — split by workload
+      REDIS_URL: redis://redis-auth:6379/3
+      REDIS_AUTH_URL: redis://redis-auth:6379/3
+      REDIS_CACHE_URL: redis://redis-cache:6379/0
+      CELERY_BROKER_URL: redis://redis-celery:6379/1
+      CELERY_RESULT_BACKEND: redis://redis-celery:6379/2
+      # App settings
+      DEBUG: "false"
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      JWT_SECRET: ${JWT_SECRET}
+      ANON_SESSION_SECRET: ${ANON_SESSION_SECRET}
+      CORS_ORIGINS: '["https://${DOMAIN}", "https://admin.${DOMAIN}"]'
+      DOMAIN: ${DOMAIN}
+      LOCAL_STORAGE_PATH: /app/storage/documents
+    volumes:
+      - document_storage:/app/storage/documents
+    expose:
+      - "8000"
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis-auth:
+        condition: service_healthy
+      redis-cache:
+        condition: service_healthy
+      redis-celery:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2G
+        reservations:
+          cpus: "0.5"
+          memory: 512M
+    logging: *default-logging
+    networks:
+      - backend
+      - frontend
+
+  # ── Celery Worker (document ingestion) ──────────────────────────────────────
+  worker:
+    build:
+      context: ./services/api
+      dockerfile: Dockerfile
+    container_name: medical_rag_worker
+    restart: unless-stopped
+    # Celery worker command (not uvicorn)
+    command: celery -A tasks.celery_app worker --loglevel=info --concurrency=2 -Q default
+    environment:
+      PGBOUNCER_URL: postgresql+asyncpg://${POSTGRES_APP_USER:-medical_app_user}:${POSTGRES_APP_PASSWORD}@pgbouncer:5432/${POSTGRES_DB:-medical_rag}
+      POSTGRES_HOST: pgbouncer
+      POSTGRES_USER: ${POSTGRES_USER:-medical_rag_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-medical_rag}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-medical_app_user}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD}
+      REDIS_URL: redis://redis-auth:6379/3
+      CELERY_BROKER_URL: redis://redis-celery:6379/1
+      CELERY_RESULT_BACKEND: redis://redis-celery:6379/2
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      LOCAL_STORAGE_PATH: /app/storage/documents
+    volumes:
+      - document_storage:/app/storage/documents
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis-celery:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "4"
+          memory: 4G
+        reservations:
+          cpus: "1"
+          memory: 1G
+    logging: *default-logging
+    networks:
+      - backend
+
+  # ── Patient Portal (Next.js) ─────────────────────────────────────────────────
+  patient:
+    build:
+      context: ./apps/patient
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: https://${DOMAIN}
+    container_name: medical_rag_patient
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: https://${DOMAIN}
+    expose:
+      - "3002"
+    depends_on:
+      api:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 1G
+    logging: *default-logging
+    networks:
+      - frontend
+
+  # ── Admin Portal (Next.js) ───────────────────────────────────────────────────
+  admin:
+    build:
+      context: ./apps/admin
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: https://${DOMAIN}
+    container_name: medical_rag_admin
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: https://${DOMAIN}
+    expose:
+      - "3001"
+    depends_on:
+      api:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 1G
+    logging: *default-logging
+    networks:
+      - frontend
+
+  # ── Nginx (TLS termination + reverse proxy) ──────────────────────────────────
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: medical_rag_nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN}
+      TLS_CERT_PATH: ${TLS_CERT_PATH:-/etc/letsencrypt/live/${DOMAIN}/fullchain.pem}
+      TLS_KEY_PATH: ${TLS_KEY_PATH:-/etc/letsencrypt/live/${DOMAIN}/privkey.pem}
+    volumes:
+      - ./infra/docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - tls_certs:/etc/letsencrypt:ro
+      - certbot_webroot:/var/www/certbot:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      patient:
+        condition: service_started
+      admin:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "nginx -t && curl -sf http://localhost/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    logging: *default-logging
+    networks:
+      - frontend
+
+# ── Named volumes ──────────────────────────────────────────────────────────────
+volumes:
+  postgres_data:
+    driver: local
+  redis_auth_data:
+    driver: local
+  redis_cache_data:
+    driver: local
+  redis_celery_data:
+    driver: local
+  document_storage:
+    driver: local
+  tls_certs:
+    driver: local
+  certbot_webroot:
+    driver: local
+
+# ── Networks ───────────────────────────────────────────────────────────────────
+networks:
+  backend:
+    # Internal network — Postgres, PgBouncer, Redis, API, Worker
+    # Not accessible from outside Docker
+    driver: bridge
+    internal: true
+  frontend:
+    # DMZ network — Nginx, Next.js portals, API (for health checks)
+    # Nginx is the only service with external ports
+    driver: bridge
