@@ -114,7 +114,11 @@ worker-dev: ## [DEV] Start Celery worker for local dev
 	cd services/api && source .venv/bin/activate && \
 	celery -A tasks.celery_app worker --loglevel=info --concurrency=2
 
+start: ## [DEV] Start the entire dev stack concurrently (DB, Cache, API, Celery, and Web Frontends)
+	./start.sh
+
 # ─────────────────────────────────────────────────────────────────────────────
+
 # Backup & Restore
 # ─────────────────────────────────────────────────────────────────────────────
 

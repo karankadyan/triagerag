@@ -1,8 +1,32 @@
 # Medical RAG Platform — Quick Start & Run Guide
 
-This guide contains all the commands necessary to run and test the complete Medical RAG Platform locally on macOS (development environment).
+This guide contains all the commands necessary to run and test the complete Medical RAG Platform locally on macOS.
 
 ---
+
+## 1. Quick Start: Single Command Launch (Recommended)
+
+You can spin up the entire development stack — including the Docker containers (Postgres & Redis), applying schema migrations, checking dependencies, and starting the FastAPI server, Celery worker, and Next.js frontends concurrently — with a single command:
+
+```bash
+# Option A: Run via Makefile (wrapper)
+make start
+
+# Option B: Run the bootloader script directly
+./start.sh
+```
+
+Once running, the portals will be available at:
+- **Patient Landing Page**: http://localhost:3002
+- **Patient Chat App**: http://localhost:3002/chat
+- **Doctor Portal**: http://localhost:3001
+- **API Docs / Swagger**: http://localhost:8000/docs
+- **Widget Playground**: http://localhost:5173
+
+Press `Ctrl+C` in your terminal to cleanly terminate all backend/worker processes and tear down the database containers.
+
+---
+
 
 ## 1. Start Database and Cache (Homebrew)
 
@@ -100,9 +124,11 @@ npm run dev
 |---|---|---|
 | **FastAPI Swagger Docs** | http://localhost:8000/docs | Full API specification and interactive playground |
 | **Admin Dashboard** | http://localhost:3001 | Pre-configured with developer doctor session bypass |
-| **Patient Chat Portal** | http://localhost:3002 | Access chat. Will prompt for login after 3 messages |
+| **Patient Landing Page** | http://localhost:3002 | Brand-grounded landing page built under DESIGN.md specs |
+| **Patient Chat Portal** | http://localhost:3002/chat | Access grounded AI chat. Prompts login after 3 messages |
 | **Widget Playground** | http://localhost:5173 | Tests embedding floating bubble on arbitrary sites |
 | **Local Ollama API** | http://localhost:11434 | Check model availability (must run in background) |
+
 
 ---
 
@@ -194,9 +220,10 @@ psql -d medical_rag -c "SELECT id, raw_query, trace_id, latency_ms FROM audit_lo
 ```bash
 cd apps/patient
 npm run dev
-# Open http://localhost:3002
+# Open http://localhost:3002/chat
 # Type a question → watch "Searching knowledge base..." label animate → tokens stream in
 ```
+
 
 ### Run widget in dev mode
 ```bash
